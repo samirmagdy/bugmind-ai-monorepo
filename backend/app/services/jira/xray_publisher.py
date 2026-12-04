@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.audit import log_audit
 from app.core.config import settings
 from app.core.idempotency import idempotency_store
+from app.core.rbac import Action
 from app.models.user import User
 from app.schemas.bug import XrayPublishedTest, XrayTestSuitePublishRequest, XrayTestSuitePublishResponse
 from app.services.jira.adapters.server import JiraServerAdapter
@@ -430,7 +431,9 @@ class XrayServerPublisher:
         self.request = request
 
     def publish(self, conn_id: int, req: XrayTestSuitePublishRequest) -> XrayTestSuitePublishResponse:
-        conn = get_owned_connection(self.db, self.current_user.id, conn_id)
+        conn = get_owned_connection(
+            self.db, self.current_user.id, conn_id, required_action=Action.PUBLISH
+        )
         adapter = get_adapter(conn)
         engine = JiraMetadataEngine(adapter)
 
@@ -582,7 +585,9 @@ class XrayCloudPublisher:
         self.request = request
 
     def publish(self, conn_id: int, req: XrayTestSuitePublishRequest) -> XrayTestSuitePublishResponse:
-        conn = get_owned_connection(self.db, self.current_user.id, conn_id)
+        conn = get_owned_connection(
+            self.db, self.current_user.id, conn_id, required_action=Action.PUBLISH
+        )
         adapter = get_adapter(conn)
         engine = JiraMetadataEngine(adapter)
 

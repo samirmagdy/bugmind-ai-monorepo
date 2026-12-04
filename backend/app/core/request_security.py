@@ -77,8 +77,15 @@ def validate_jira_url(raw_url: str, allow_private_host: bool = False) -> str:
 
     try:
         resolved = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return normalized
+    except socket.gaierror as exc:
+        # Fail closed: unresolved hosts must not skip IP validation (SSRF).
+        raise HTTPException(
+            status_code=400,
+            detail="Jira URL hostname could not be resolved",
+        ) from exc
+
+    if not resolved:
+        raise HTTPException(status_code=400, detail="Jira URL hostname could not be resolved")
 
     seen_ips: set[str] = set()
     for result in resolved:

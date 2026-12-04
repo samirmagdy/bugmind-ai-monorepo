@@ -38,5 +38,21 @@ export function normalizeApiBase(url: string | null | undefined): string {
   return `${trimmed}/api/v1`;
 }
 
+/** Ensure MV3 host permission exists for a custom API base (https only). */
+export async function ensureApiHostPermission(apiBase: string): Promise<boolean> {
+  try {
+    const parsed = new URL(apiBase);
+    if (parsed.protocol !== 'https:') {
+      throw new Error('API base must use https://');
+    }
+    const originPattern = `${parsed.origin}/*`;
+    const already = await chrome.permissions.contains({ origins: [originPattern] });
+    if (already) return true;
+    return await chrome.permissions.request({ origins: [originPattern] });
+  } catch {
+    return false;
+  }
+}
+
 // Re-export for consumers who import from utils/url
 export { DEFAULT_API_BASE_CONST as DEFAULT_API_BASE };

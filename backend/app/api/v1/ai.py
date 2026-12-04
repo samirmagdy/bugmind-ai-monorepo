@@ -1,7 +1,7 @@
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.api import deps
@@ -82,9 +82,9 @@ def _audit_ai_generation(
     )
 
 
-def _require_ai_generation(db: Session, current_user: User) -> None:
+def _require_ai_generation(db: Session, current_user: User, endpoint: str) -> None:
     require_workspace_permission(db, current_user, Action.AI_GENERATE)
-    LimitChecker.check_allowed(db, current_user.id)
+    LimitChecker.check_and_increment(db, current_user.id, endpoint, 0)
 
 
 @router.get("/usage")
@@ -103,11 +103,10 @@ async def generate_bug_report(
     current_user: User = Depends(deps.get_current_user),
 ):
     rate_limiter.check("ai.generate", str(current_user.id), limit=10, window_seconds=60)
-    _require_ai_generation(db, current_user)
+    _require_ai_generation(db, current_user, "/generate")
     start_time = time.monotonic()
     try:
         response = await generate_findings_response(req, db, current_user, include_analysis_summary=True)
-        LimitChecker.record_usage(db, current_user.id, "/generate", 0)
         _audit_ai_generation(
             action="ai.generate",
             request=request,
@@ -156,11 +155,10 @@ async def generate_manual_bug_report(
     current_user: User = Depends(deps.get_current_user),
 ):
     rate_limiter.check("ai.generate", str(current_user.id), limit=10, window_seconds=60)
-    _require_ai_generation(db, current_user)
+    _require_ai_generation(db, current_user, "/generate/manual")
     start_time = time.monotonic()
     try:
         response = await generate_findings_response(req, db, current_user, include_analysis_summary=False)
-        LimitChecker.record_usage(db, current_user.id, "/generate", 0)
         _audit_ai_generation(
             action="ai.generate.manual",
             request=request,
@@ -209,11 +207,10 @@ async def generate_test_suite(
     current_user: User = Depends(deps.get_current_user),
 ):
     rate_limiter.check("ai.test_cases", str(current_user.id), limit=5, window_seconds=60)
-    _require_ai_generation(db, current_user)
+    _require_ai_generation(db, current_user, "/test-cases")
     start_time = time.monotonic()
     try:
         response = await generate_test_suite_response(req, db, current_user)
-        LimitChecker.record_usage(db, current_user.id, "/test-cases", 0)
         _audit_ai_generation(
             action="ai.test_cases",
             request=request,
@@ -298,11 +295,10 @@ async def generate_bulk_test_suites(
     current_user: User = Depends(deps.get_current_user),
 ):
     rate_limiter.check("ai.bulk_test_cases", str(current_user.id), limit=2, window_seconds=60)
-    _require_ai_generation(db, current_user)
+    _require_ai_generation(db, current_user, "/bulk/test-cases")
     start_time = time.monotonic()
     try:
         response = await generate_bulk_test_suites_response(req, db, current_user)
-        LimitChecker.record_usage(db, current_user.id, "/bulk/test-cases", 0)
         _audit_ai_generation(
             action="ai.bulk_test_cases",
             request=request,
@@ -353,11 +349,10 @@ async def bulk_analyze_stories(
     current_user: User = Depends(deps.get_current_user),
 ):
     rate_limiter.check("ai.bulk_analyze", str(current_user.id), limit=2, window_seconds=60)
-    _require_ai_generation(db, current_user)
+    _require_ai_generation(db, current_user, "/bulk/analyze")
     start_time = time.monotonic()
     try:
         response = await bulk_analyze_stories_response(req, db, current_user)
-        LimitChecker.record_usage(db, current_user.id, "/bulk/analyze", 0)
         _audit_ai_generation(
             action="ai.bulk_analyze",
             request=request,
@@ -408,11 +403,10 @@ async def bulk_compare_brd(
     current_user: User = Depends(deps.get_current_user),
 ):
     rate_limiter.check("ai.bulk_brd_compare", str(current_user.id), limit=2, window_seconds=60)
-    _require_ai_generation(db, current_user)
+    _require_ai_generation(db, current_user, "/bulk/brd-compare")
     start_time = time.monotonic()
     try:
         response = await bulk_compare_brd_response(req, db, current_user)
-        LimitChecker.record_usage(db, current_user.id, "/bulk/brd-compare", 0)
         _audit_ai_generation(
             action="ai.bulk_brd_compare",
             request=request,
@@ -474,4 +468,35 @@ async def submit_bugs(
 ):
     rate_limiter.check("ai.submit", str(current_user.id), limit=10, window_seconds=60)
     require_workspace_permission(db, current_user, Action.PUBLISH)
+    LimitChecker.check_and_increment(db, current_user.id, "/submit", 0)
+
+    # Publish-time quality gate: block low-quality drafts unless explicitly forced.
+    force = bool(getattr(req, "force_low_quality", False))
+    low_quality = []
+    for index, bug in enumerate(req.bugs):
+        quality = score_bug_input(
+            description=getattr(bug, "description", "") or "",
+            steps_to_reproduce=getattr(bug, "steps_to_reproduce", "") or "",
+            expected_result=getattr(bug, "expected_result", "") or "",
+            actual_result=getattr(bug, "actual_result", "") or "",
+            user_description=getattr(bug, "summary", "") or "",
+        )
+        if quality.score < 40:
+            low_quality.append({
+                "bug_index": index,
+                "summary": getattr(bug, "summary", "") or "",
+                "score": quality.score,
+                "hints": quality.hints[:3],
+            })
+    if low_quality and not force:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "QUALITY_GATE_FAILED",
+                "message": "One or more bugs scored below the publish quality threshold.",
+                "user_action": "Improve the drafts or resubmit with force_low_quality=true.",
+                "details": low_quality,
+            },
+        )
+
     return submit_bugs_response(request, req, db, current_user)

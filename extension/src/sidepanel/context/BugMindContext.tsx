@@ -343,17 +343,12 @@ const BugMindOrchestrator: React.FC<WrapperProps & {
 
     const secureToken = obfuscate(data.access_token);
     const secureRefreshToken = data.refresh_token ? obfuscate(data.refresh_token) : '';
-    if (auth.rememberMe) {
-      chrome.storage.local.set({
-        bugmind_token: secureToken,
-        bugmind_refresh_token: secureRefreshToken,
-        bugmind_email: auth.email,
-        bugmind_remember_me: true
-      });
-    } else {
-      chrome.storage.local.remove(['bugmind_token', 'bugmind_refresh_token']);
-      chrome.storage.local.set({ bugmind_email: auth.email, bugmind_remember_me: false });
-    }
+    // Session-first: JWTs never go to chrome.storage.local (rememberMe only keeps email preference).
+    chrome.storage.local.remove(['bugmind_token', 'bugmind_refresh_token']);
+    chrome.storage.local.set({
+      bugmind_email: auth.email,
+      bugmind_remember_me: Boolean(auth.rememberMe),
+    });
     chrome.storage.session.set({ bugmind_token: secureToken, bugmind_refresh_token: secureRefreshToken });
 
     const nextView = await runAuthBootstrap(data.access_token);

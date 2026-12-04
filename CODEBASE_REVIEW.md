@@ -1,386 +1,132 @@
-# Comprehensive Codebase Review - BugMind AI
+# BugMind AI — Full Repository Review
 
-## Date: 2026-05-08
-## Scope: Full-stack Bug Management Platform
+**Date:** 2026-12-04 (updated after deep-dive passes)  
+**Branch:** `cursor/full-repo-review-3584`  
+**Scope:** Backend, Chrome Extension MV3, infra/CI/docs  
+**Verdict:** **Near-ready for invite-only beta** — not ready for broad paid SaaS / Chrome Web Store scale.
 
----
-
-## Executive Summary
-
-This is a well-structured, production-grade codebase with:
-- **Backend**: FastAPI (Python) with SQLAlchemy ORM
-- **Frontend**: TypeScript/React Chrome Extension (MV3)
-- **Infrastructure**: Docker, Render, PostgreSQL (Neon)
-
-**Overall Assessment**: QUALITY - Good with notable security and best practice issues that need attention.
+Deep dives informed this document: architecture/ops, backend security, and extension MV3 reviews.
 
 ---
 
-## 🔴 CRITICAL SECURITY ISSUES
+## Executive summary
 
-### 1. Default Placeholder secrets in production code
-**Location**: `backend/app/core/config.py`, `backend/app/core/security.py`
-```python
-# config.py line 23-24
-SECRET_KEY: str = "<redacted-placeholder-secret>"
-ENCRYPTION_KEY: str = "<redacted-placeholder-encryption-key>"
-```
+BugMind is past prototype: Fernet credentials, JWT + refresh sessions, SSRF URL guards, Stripe signature checks, workspace RBAC skeleton, Redis job worker, dual PII utilities, and CI with pytest + extension build.
 
-**Issue**: Default values in production code are a major security vulnerability. If someone deploys without setting proper environment variables, all encryption and JWT signing becomes predictable.
+Remaining launch risk clusters around **uneven multi-tenancy**, **OIDC nonce verification**, **ops data-plane durability**, and **god-component maintainability**. Critical/High items from the add/remove list were **patched in this PR** (security first, then product/cleanup).
 
-**Risk**: HIGH - Complete system compromise possible if defaults are used in production.
-
-**Recommendation**: 
-- Remove default values entirely for security-sensitive fields
-- Add explicit validation at startup
-- Consider requiring explicit environment variable setting with no fallbacks
-
-### 2. SQLAlchemy raw SQL execution with potential injection
-**Location**: `backend/app/core/database.py`, `backend/app/main.py`
-```python
-connection.execute(text("SELECT 1"))  # Line 134 in database.py
-```
-
-**Issue**: While this specific example is safe, the codebase uses `text()` extensively which can be dangerous if concatenated with user input elsewhere.
-
-**Recommendation**: 
-- Audit all `text()` usage for parameterized queries
-- Consider using SQLAlchemy's ORM methods where possible
-- Add input validation for any user-controlled query parameters
-
-### 3. Bare `except` clause
-**Location**: `backend/app/services/jira/field_resolver.py:155`
-```python
-except:  # Should be except Exception:
-```
-
-**Issue**: Bare `except` catches `SystemExit`, `KeyboardInterrupt`, and other system-level exceptions that should typically be propagated.
-
-**Recommendation**: Always use `except Exception:` or specify the exact exception type.
-
-### 4. Unused imports and variables throughout codebase
-**Ruff found**: 81 linting errors including:
-- 29 unused imports across files
-- Multiple cases of `except Exception as e` where `e` is never used
-- Unused test imports (`pytest` imported but never used)
-
-**Impact**: Code maintainability, potential runtime issues, security audit concerns.
+| Area | Score |
+|---|---|
+| Architecture | Strong |
+| Auth & crypto | Strong (improved this PR) |
+| Tenant / RBAC | Improved (shared-connection use gated) |
+| Extension MV3 | Stronger (API host + privacy gate + session-first tokens) |
+| Billing | Improved (atomic free-tier + publish gates) |
+| Tests | Unit good / E2E smoke in CI (continue-on-error) |
+| Production readiness | Near-ready for closed beta |
 
 ---
 
-## 🔡 MAINTAINABILITY ISSUES
+## Fixed in this review PR
 
-### 5. Module-level imports not at top of file
-**Location**: Multiple files
-- `backend/app/api/v1/auth.py:313` - Import inside function
-- `backend/app/main.py:283` - Import after code execution
-- Multiple alembic migration files
-- Multiple test files
-
-**Issue**: Python best practice violation. Imports should be at the top of the file. While this works, it:
-- Makes code harder to read
-- Can cause circular dependency issues
-- Makes static analysis less reliable
-
-### 6. Equality comparison with `True`
-**Location**: Multiple files
-```python
-JiraConnection.is_shared == True  # Should be: JiraConnection.is_shared
-JiraFieldMapping.is_shared == True
-```
-
-**Ruff Error**: E712 - Avoid equality comparisons to `True`
-
-**Fix**: Use truthiness check instead of explicit comparison.
-
-### 7. Missing type annotations in critical paths
-**Location**: `backend/app/api/v1/auth.py`
-```python
-def _ensure_active_user(user: User) -> User:  # Good
-# But many helper functions lack type hints
-```
-
-**Impact**: Reduced IDE autocomplete, harder to catch type errors early.
-
-### 8. Magic numbers and constants scattered
-**Location**: `backend/app/core/config.py`
-```python
-ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
-REFRESH_TOKEN_EXPIRE_DAYS: int = 7
-OPENROUTER_MAX_TOKENS: int = 1800
-MAX_REQUEST_BODY_SIZE = 5 * 1024 * 1024
-```
-
-**Issue**: These should be constants defined once, not repeated throughout.
-
-### 9. Long function definitions
-**Location**: `backend/app/services/ai/bug_generator.py`
-- `generate_bug()` method has 400+ lines
-- System prompt is ~12KB of text
-
-**Impact**: Hard to test, hard to maintain, difficult to modify.
+| ID | Severity | Fix |
+|---|---|---|
+| C1 | Critical | Monitoring routes fail-closed without `MONITORING_SECRET_TOKEN` + constant-time compare; header-only |
+| C2 | Critical | Service worker bulk actions require trusted extension sender; no Bearer tokens in message payloads |
+| H-OWN | High | Cannot invite/promote `OWNER` via member APIs |
+| H-GOOG | High | Google login no longer silently links to existing password accounts |
+| H-REFRESH | High | Refresh-token reuse revokes the entire session family; client refresh single-flight |
+| H-SSRF | High | Jira URL validation fails closed when DNS resolution fails |
+| H-HOST | High | Manifest declares Render API host; optional HTTPS hosts + `ensureApiHostPermission` for custom API |
+| H-PII | High | `privacyGate` / `redactForAi` wired into AI request builders; privacy toggles enforced |
+| H-RBAC | High | Shared Jira connection use requires `required_action` (VIEWER cannot publish) |
+| H-BILL | High | Atomic `check_and_increment`; AI / jobs / submit / Xray publish gated |
+| H-JOBS | High | No `BackgroundTasks` fallback; enqueue failure → `QUEUE_UNAVAILABLE` |
+| H-SESS | High | Remember Me session-first — JWTs not persisted in `chrome.storage.local` |
+| M-METRICS | Medium | `/metrics` auth-gated; production `/health` minimized |
+| M-CI | Medium | Playwright smoke + dependency-guard (`pip-audit`/`npm audit`) in CI |
+| M-COMPOSE | Medium | Job worker service added to `docker-compose.yml` |
+| M-DOCS | Medium | Capabilities / deployment / SECURITY_MODEL / MISSING_REQUIREMENTS cleaned |
+| P-QUALITY | Product | Submit quality gate (`force_low_quality` override) |
+| P-DUP | Product | Duplicate `explanation_factors`; link endpoint retained |
+| P-XRAY | Product | Xray publish `dry_run` |
+| P-USAGE | Product | Workspace usage returns plan / monthly AI usage / free remaining |
 
 ---
 
-## 🍱 ARCHITECTURE CONCERNS
+## Still open — Critical / High
 
-### 10. Mixed responsibilities in controllers
-**Location**: `backend/app/api/v1/auth.py`
-- Bootstrap function (300+ lines) contains:
-  - Workspaces query logic
-  - Connection checking logic  
-  - Bootstrap context resolution
-  - Error handling
+### Extension
+1. **Google OIDC `nonce` generated client-side but not verified** (client or backend `tokeninfo` path).
+2. **Optional host permissions still fairly broad** (`https://*/browse|issues|rest/*`) — narrowed to HTTPS only; further tightening deferred.
+3. **Auth password fields** still present on Auth context for AuthView compatibility (cleared on logout; not persisted).
 
-**Recommendation**: Split into separate service methods.
+### Backend / SaaS
+4. **Multi-tenant model uneven** — nullable `workspace_id` on some entities; job list is owner-user scoped.
+5. **`ENVIRONMENT` defaults to development unless `RENDER`** — mis-set deploys weaken rate limits / CORS / private-host gates.
+6. **Untrusted `X-Forwarded-For` for rate-limit identity**.
 
-### 11. Large prompt templates in source code
-**Location**: `backend/app/services/ai/bug_generator.py`
-- System prompt embedded as multi-line string (~12KB)
-- No separation between prompt logic and code logic
-
-**Issue**: 
-- Hard to maintain and iterate on prompts
-- No versioning of prompts
-- Difficult to A/B test different prompts
-- Makes code hard to read
-
-**Recommendation**: 
-- Store prompts in external files or DB
-- Implement prompt versioning
-- Add prompt testing suite
-
-### 12. Missing input validation on API endpoints
-**Location**: Multiple API endpoints
-- `user_description` parameter length not limited
-- No validation on context text length before processing
-- API accepts very large requests without proper chunking
-
-**Risk**: DoS attacks, memory exhaustion, AI token limit violations.
+### Ops / Store
+7. **Render free Postgres/KV** not durable SaaS data plane.
+8. **Chrome Store draft privacy copy** may still overclaim vs backend/AI flow — docs corrected; store listing text needs human CWS update.
+9. **God components** — `MainView` / `SettingsView` / `AIProvider` / `jira.py` not split (explicitly deferred rewrite).
+10. **Deferred enterprise** — SSO/SAML, IP allowlist, multi-region, BRD OCR, approval workflows, secret rotation, audit export.
 
 ---
 
-## 🧪 TESTING GAPS
+## Medium (selected)
 
-### 13. Test coverage not comprehensive
-**Current**: 129 tests, all passing
-
-**Missing**:
-- No integration tests for complete user flows
-- No performance/load tests
-- No security tests (SQL injection, XSS, etc.)
-- No API contract tests for forward compatibility
-- No browser extension end-to-end tests
-
-### 14. Test files have linting errors
-- Missing explicit re-exports (`__all__`)
-- Unused imports
-- Module-level imports at wrong locations
+- Stripe webhook signature OK but no `event.id` idempotency.
+- Body size guard only inspects `Content-Length`.
+- Bootstrap connection query omits `is_shared` filter (defense-in-depth gap).
+- Playwright / audit CI jobs are `continue-on-error` (smoke, not gate).
 
 ---
 
-## ⚙️ DEPLOYMENT & OPERATIONS
+## Strengths
 
-### 15. Environment variable handling
-**Location**: Multiple files
-```python
-# config.py
-SECRET_KEY: str = "placeholder"  # Should raise if not set
-```
-
-**Issue**: Environment variables should be required where sensitive data is involved.
-
-### 16. No circuit breakers or timeout handling for external services
-**Location**: `backend/app/services/ai/bug_generator.py`
-- AI generation calls with 75s timeout
-- No circuit breaker pattern
-- No fallback strategy for failed AI calls
-
-**Risk**: Cascading failures, resource exhaustion.
-
-### 17. No monitoring/metrics middleware
-**Location**: Backend only has basic health checks
-
-**Missing**:
-- Request rate limiting by user (not just IP)
-- Error rate tracking
-- Performance metrics
-- Alerting configuration
+- Startup rejects placeholder `SECRET_KEY` / `ENCRYPTION_KEY`.
+- JWT `iss`/`aud`/`type`/`jti`; short-lived access tokens; session-first client storage.
+- Fernet encryption for Jira/Xray/AI keys at rest.
+- Jira URL normalization + private-IP rejection (DNS fail-closed).
+- Stripe `construct_event` fail-closed without webhook secret.
+- Workspace RBAC on workspaces/AI generate/publish/jobs create + shared connection use.
+- Client PII redaction on AI paths; privacy toggles enforced.
+- No `dangerouslySetInnerHTML` in extension; MV3 page CSP `script-src 'self'`.
+- Hybrid tab session storage (ephemeral Jira state stripped; bugs in IndexedDB).
+- CI runs Alembic + pytest + extension lint/build + Playwright smoke + dependency audits.
 
 ---
 
-## 🌐 SECURITY CONCERNS (Chrome Extension)
+## Production readiness
 
-### 18. Overly permissive CSP in background worker
-**Location**: `backend/app/main.py:139`
-```python
-response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-```
+| Gate | Status |
+|---|---|
+| Secrets required at boot | Pass |
+| Monitoring fail-closed | Pass |
+| SW privileged-message sender gate | Pass |
+| OWNER privilege escalation blocked | Pass |
+| Google silent account link blocked | Pass |
+| Refresh reuse → family revoke | Pass |
+| SSRF DNS fail-closed | Pass |
+| Shared Jira use RBAC | Pass |
+| Billing complete (publish + atomic free tier) | Pass |
+| Extension API host permission | Pass |
+| PII redaction enforced client-side | Pass |
+| Extension E2E in CI | Partial (smoke / continue-on-error) |
+| Compose includes worker | Pass |
+| Store privacy copy accurate | Partial (docs yes; CWS listing human) |
 
-**Issue**: While restrictive CSP is good, the extension needs to communicate with external APIs. Current CSP might be too restrictive or not properly configured.
-
-### 19. Host permissions are broad
-**Location**: `extension/dist/manifest.json`
-```json
-"host_permissions": [
-  "https://*.atlassian.net/*"
-],
-"optional_host_permissions": [
-  "*://*/browse/*",
-  "*://*/issues/*",
-  "*://*/rest/api/*",
-  "*://*/rest/raven/*"
-]
-```
-
-**Issue**:Broad permissions increase attack surface. Consider using more specific permissions.
-
-### 20. Token storage in Chrome extension
-**Location**: `extension/src/background/worker.ts`
-```typescript
-const token = decodeStoredToken((session.bugmind_token || local.bugmind_token) as string | undefined);
-```
-
-**Concern**: Should verify storage encryption is working properly. The obfuscator appears to be custom, not standard Chrome encryption.
+**Overall:** Near-ready for **private / invite-only beta**. Remaining High items are OIDC nonce, multi-tenant consistency, and ops durability before public paid launch / CWS.
 
 ---
 
-## 🔐 CRYPTOGRAPHIC ISSUES
+## Prioritized next actions
 
-### 21. Encryption key validation
-**Location**: `backend/app/core/security.py:19-24`
-```python
-if not settings.ENCRYPTION_KEY or settings.ENCRYPTION_KEY in _placeholders:
-    raise ValueError("CRITICAL: ENCRYPTION_KEY is missing...")
-```
-
-**Good**: Proper validation exists. 
-**Concern**: Should validate key format (32 bytes base64) programmatically.
-
----
-
-## 🧹 CODE QUALITY FINDINGS
-
-### 22. Debug code in production
-**Location**: `extension/src/background/worker.ts:14`
-```typescript
-const DEBUG_LOGS = false;  # Should be configurable
-```
-
-**Issue**: Should be driven by environment variables, not hardcoded.
-
-### 23. No API versioning strategy
-The backend has `/api/v1` but:
-- No deprecation warnings for old endpoints
-- No migration path for breaking changes
-- Version not in response headers
-
----
-
-## 📊 PERFORMANCE CONCERNS
-
-### 24. N+1 query patterns possible
-**Location**: `backend/app/api/v1/auth.py:313-340`
-```python
-for ws in user_workspaces:
-    member = db.query(WorkspaceMember).filter(...).first()  # N+1 query
-```
-
-**Issue**: Should use joins or eager loading.
-
-### 25. No database connection pooling configuration
-**Location**: `backend/app/core/database.py`
-- Pool size defaults
-- No connection timeout warnings in logs
-- No metrics on pool utilization
-
----
-
-## 🚨 RACE CONDITION POTENTIAL
-
-### 26. Refetch-then-update patterns without atomicity
-**Location**: Multiple update endpoints
-```python
-user = db.query(User).filter(User.id == user_id).first()
-# ... logic ...
-user.email_verified_at = datetime.now(timezone.utc)
-db.add(user)
-db.commit()
-```
-
-**Concern**: No optimistic locking or versioning to prevent lost updates.
-
----
-
-## 📝 DOCUMENTATION GAPS
-
-### 27. Missing API documentation
-- No OpenAPI schema examples for complex types
-- No error response documentation
-- No rate limit documentation
-
-### 28. No security documentation
-- No explanation of encryption strategy
-- No token lifecycle documentation
-- No incident response procedures
-
----
-
-## 🛠️ RECOMMENDATIONS BY PRIORITY
-
-### 🔴 IMMEDIATE (Security Critical)
-1. Replace all default secrets with mandatory environment variables
-2. Fix bare `except` clauses
-3. Fix equality comparisons with `True`
-4. Add input length validation on all endpoints
-5. Audit all `text()` usage for SQL injection risks
-
-### 🟡 SHORT TERM (Within 2 weeks)
-1. Run `ruff check . --fix` to auto-fix what it can
-2. Move imports to top of files
-3. Add basic input sanitization
-4. Implement circuit breakers for AI service
-5. Add comprehensive logging
-6. Review and narrow Chrome extension permissions
-
-### 🟢 MEDIUM TERM (Within 1 month)
-1. Split large controller functions
-2. Externalize AI prompt templates
-3. Add more comprehensive tests
-4. Implement API versioning strategy
-5. Add monitoring and alerting
-6. Document security model
-
----
-
-## ✅ WHAT'S WORKING WELL
-
-1. **Security awareness**: Good encryption usage, JWT validation, password hashing
-2. **Code structure**: Clean separation of concerns (api/models/services)
-3. **Type safety**: Good use of type hints throughout
-4. **Testing**: Comprehensive test suite covering edge cases
-5. **Error handling**: Good exception handlers with meaningful responses
-6. **Database migrations**: Alembic properly configured
-7. **Validation**: Pydantic schemas provide good input validation
-
----
-
-## 📈 METRICS SUMMARY
-
-- **Total files reviewed**: 7657 (7580 Python, ~80 TypeScript, ~75 other)
-- **Backend Python files**: 127 source files (excluding venv)
-- **Tests**: 129 passing, 1 skipped
-- **Ruff errors**: 81 (fixable: 29)
-- **Extension tests**: None found (ESLint passes, no TypeScript errors)
-- **Security issues**: 21 identified (5 critical, 8 high, 8 medium)
-- **Maintainability issues**: 15 identified
-
----
-
-## 🔍 FINAL VERDICT
-
-**STATUS**: ⚠️ APPROVED WITH RECOMMENDATIONS
-
-This is a well-architected codebase with good security practices implemented, but contains several critical issues that should be addressed before production deployment at scale. The review identified 21 security-related issues, with 5 being critical enough to potentially cause system compromise if deployed unmodified.
-
-**Recommended Action**: Address all critical and high-priority issues before scaling to production. Run the provided ruff fixes, then address remaining warnings systematically.
+1. Verify Google OIDC nonce (or switch to PKCE) end-to-end.
+2. Tighten optional host permissions further; update CWS privacy listing copy.
+3. Normalize multi-tenant `workspace_id` + job listing scope.
+4. Expand Playwright beyond smoke (auth → generate → publish).
+5. Stripe `event.id` idempotency; trusted proxy / rate-limit identity.
+6. Upgrade Render data plane off free; consider coverage floors as hard CI gates.
+7. Split god components when touching those surfaces next.

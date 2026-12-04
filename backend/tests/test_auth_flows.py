@@ -185,6 +185,47 @@ class AuthFlowTests(unittest.TestCase):
         with SessionLocal() as db:
             self.assertEqual(db.query(RefreshSession).filter(RefreshSession.revoked_at.is_(None)).count(), 0)
 
+    def test_google_login_does_not_auto_link_password_account(self):
+        self.assertEqual(self.register_user(email="linked@example.com").status_code, 200)
+
+        with patch(
+            "app.api.v1.auth.verify_google_id_token",
+            return_value={
+                "email": "linked@example.com",
+                "google_subject": "google-sub-takeover",
+                "name": "Attacker",
+                "email_verified": True,
+            },
+        ):
+            response = self.client.post("/api/v1/auth/google", json={"id_token": "google-token"})
+
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("already exists", response.text)
+
+        with SessionLocal() as db:
+            user = db.query(User).filter(User.email == "linked@example.com").first()
+            self.assertIsNotNone(user)
+            self.assertIsNone(user.google_subject)
+
+    def test_refresh_reuse_revokes_all_sessions(self):
+        self.assertEqual(self.register_user().status_code, 200)
+        login = self.login_user()
+        self.assertEqual(login.status_code, 200, login.text)
+        first_refresh = login.json()["refresh_token"]
+
+        rotated = self.client.post("/api/v1/auth/refresh", json={"refresh_token": first_refresh})
+        self.assertEqual(rotated.status_code, 200, rotated.text)
+        second_refresh = rotated.json()["refresh_token"]
+
+        reuse = self.client.post("/api/v1/auth/refresh", json={"refresh_token": first_refresh})
+        self.assertEqual(reuse.status_code, 400, reuse.text)
+
+        with SessionLocal() as db:
+            self.assertEqual(db.query(RefreshSession).filter(RefreshSession.revoked_at.is_(None)).count(), 0)
+
+        still_alive = self.client.post("/api/v1/auth/refresh", json={"refresh_token": second_refresh})
+        self.assertEqual(still_alive.status_code, 400, still_alive.text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import httpx
 import smtplib
 from collections import deque
@@ -8,7 +9,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, status, Body
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, status, Body  # Query kept for limit params
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from redis.exceptions import RedisError
@@ -25,15 +26,21 @@ router = APIRouter()
 
 async def verify_monitoring_token(
     x_monitoring_token: Optional[str] = Header(None, alias="X-Monitoring-Token"),
-    token: Optional[str] = Query(None),
 ) -> None:
-    if settings.MONITORING_SECRET_TOKEN:
-        provided = x_monitoring_token or token
-        if not provided or provided != settings.MONITORING_SECRET_TOKEN:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or missing monitoring token",
-            )
+    """Fail closed: header-only auth (no query-string tokens that leak into access logs)."""
+    expected = (settings.MONITORING_SECRET_TOKEN or "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Monitoring endpoints are disabled until MONITORING_SECRET_TOKEN is configured",
+        )
+
+    provided = (x_monitoring_token or "").strip()
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing monitoring token",
+        )
 
 
 def send_alert(subject: str, message_text: str) -> None:

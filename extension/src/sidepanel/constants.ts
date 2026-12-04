@@ -11,10 +11,6 @@ export const TIMEOUTS = {
   NOTIFICATION_AUTO_HIDE_LONG: 5000,
 };
 
-export const INTERVALS = {
-  CONTEXT_DISCOVERY: 5000,
-};
-
 export const LIMITS = {
   MAX_DEBUG_LOGS: 200,
 };

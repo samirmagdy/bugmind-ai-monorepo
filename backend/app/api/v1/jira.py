@@ -70,6 +70,7 @@ from app.services.jira.duplicate_detector import (
     DuplicateCandidate,
     find_duplicates,
 )
+from app.services.subscription.limit_checker import LimitChecker
 
 router = APIRouter()
 MAX_BRD_ATTACHMENT_BYTES = 10 * 1024 * 1024
@@ -849,6 +850,30 @@ def publish_xray_test_suite(
 ):
     rate_limiter.check("jira.xray_publish", str(current_user.id), limit=5, window_seconds=60)
     require_workspace_permission(db, current_user, Action.PUBLISH)
+    if conn_id != req.jira_connection_id:
+        raise HTTPException(status_code=400, detail="Connection mismatch for Xray publish request")
+    if not req.test_cases:
+        raise HTTPException(status_code=400, detail="No test cases were provided for Xray publishing")
+
+    conn = get_owned_connection(
+        db, current_user.id, conn_id, required_action=Action.PUBLISH
+    )
+
+    if req.dry_run:
+        return XrayTestSuitePublishResponse(
+            created_tests=[],
+            folder_path=req.folder_path or "/",
+            repository_path_field_id=req.repository_path_field_id,
+            link_type_used=req.link_type or "Tests",
+            warnings=[
+                f"Dry run only: would publish {len(req.test_cases)} test case(s) "
+                f"to project {req.xray_project_key or req.xray_project_id} "
+                f"via {'xray_cloud' if conn.auth_type == JiraAuthType.CLOUD else 'jira_server'}."
+            ],
+        )
+
+    LimitChecker.check_and_increment(db, current_user.id, "/jira/xray/publish", 0)
+
     idem_key = request.headers.get("Idempotency-Key")
     cached_response = idempotency_store.replay_or_reserve(
         "jira.xray_publish",
@@ -860,13 +885,6 @@ def publish_xray_test_suite(
         return XrayTestSuitePublishResponse(**cached_response)
 
     try:
-        if conn_id != req.jira_connection_id:
-            raise HTTPException(status_code=400, detail="Connection mismatch for Xray publish request")
-        if not req.test_cases:
-            raise HTTPException(status_code=400, detail="No test cases were provided for Xray publishing")
-
-        conn = get_owned_connection(db, current_user.id, conn_id)
-
         if conn.auth_type == JiraAuthType.CLOUD:
             response = _publish_xray_cloud_test_suite(req, current_user, db, request)
             _record_xray_sync_history(db, current_user, req, "success", response=response)
@@ -1005,7 +1023,7 @@ def link_to_existing(
     """Link the current story to an existing bug instead of creating a duplicate."""
     rate_limiter.check("jira.duplicates.link", str(current_user.id), limit=10, window_seconds=60)
 
-    conn = get_owned_connection(db, current_user.id, req.jira_connection_id)
+    conn = get_owned_connection(db, current_user.id, req.jira_connection_id, required_action=Action.PUBLISH)
     adapter = get_adapter(conn)
 
     # Resolve link type

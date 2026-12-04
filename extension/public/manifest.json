@@ -17,13 +17,15 @@
     "identity"
   ],
   "host_permissions": [
-    "https://*.atlassian.net/*"
+    "https://*.atlassian.net/*",
+    "https://bugmind-ai-monorepo.onrender.com/*"
   ],
   "optional_host_permissions": [
-    "*://*/browse/*",
-    "*://*/issues/*",
-    "*://*/rest/api/*",
-    "*://*/rest/raven/*"
+    "https://*/browse/*",
+    "https://*/issues/*",
+    "https://*/rest/api/*",
+    "https://*/rest/raven/*",
+    "https://*/*"
   ],
   "action": {
     "default_title": "Open BugMind AI"

@@ -9,12 +9,16 @@ test('production manifest enforces Jira host allowlist', async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, 'manifest.json'), 'utf-8'));
 
   expect(manifest.manifest_version).toBe(3);
-  expect(manifest.host_permissions).toEqual(['https://*.atlassian.net/*']);
+  expect(manifest.host_permissions).toEqual([
+    'https://*.atlassian.net/*',
+    'https://bugmind-ai-monorepo.onrender.com/*',
+  ]);
   expect(manifest.optional_host_permissions).toEqual([
-    '*://*/browse/*',
-    '*://*/issues/*',
-    '*://*/rest/api/*',
-    '*://*/rest/raven/*',
+    'https://*/browse/*',
+    'https://*/issues/*',
+    'https://*/rest/api/*',
+    'https://*/rest/raven/*',
+    'https://*/*',
   ]);
   expect(manifest.background.service_worker).toBe('assets/background.js');
 });

@@ -182,6 +182,7 @@ class SubmitBugsRequest(BaseModel):
     project_id: Optional[str] = None
     issue_type_id: str
     bugs: List[BugDraft]
+    force_low_quality: bool = False
 
 class TestCase(BaseModel):
     __test__ = False
@@ -284,6 +285,7 @@ class XrayTestSuitePublishRequest(BaseModel):
     add_comment_to_story: bool = False
     story_comment: Optional[str] = None
     update_existing: bool = False
+    dry_run: bool = False
 
 
 class XrayPublishedTest(BaseModel):
@@ -349,6 +351,7 @@ class DuplicateMatchResponse(BaseModel):
     confidence: str = "low"  # "high" | "medium" | "low"
     reason: str = ""
     url: str = ""
+    explanation_factors: List[str] = []
 
 
 class DuplicateCheckResponse(BaseModel):

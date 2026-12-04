@@ -165,14 +165,17 @@ def root_redirect():
 @app.get("/health", tags=["System"])
 def health_check():
     from datetime import datetime, timezone
-    return {
-        "status": "ok", 
-        "version": settings.VERSION, 
-        "environment": settings.ENVIRONMENT,
+    payload = {
+        "status": "ok",
+        "version": settings.VERSION,
         "uptime_seconds": round(time.time() - APP_STARTED_AT, 3),
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "trace_id": get_trace_id()
+        "trace_id": get_trace_id(),
     }
+    # Avoid advertising environment name publicly in production.
+    if not settings.is_production:
+        payload["environment"] = settings.ENVIRONMENT
+    return payload
 
 @app.get("/health/db", tags=["System"])
 def health_db():
@@ -195,15 +198,16 @@ def health_db():
 async def health_ai():
     if not settings.OPENROUTER_API_KEY:
         return {"status": "degraded", "service": "ai", "message": "API key missing", "trace_id": get_trace_id()}
-    
-    # We don't want to call the AI for every health check, but we can verify settings
-    return {
-        "status": "ok", 
-        "service": "ai", 
-        "provider": "openrouter", 
-        "model": settings.OPENROUTER_MODEL,
-        "trace_id": get_trace_id()
+
+    payload = {
+        "status": "ok",
+        "service": "ai",
+        "provider": "openrouter",
+        "trace_id": get_trace_id(),
     }
+    if not settings.is_production:
+        payload["model"] = settings.OPENROUTER_MODEL
+    return payload
 
 @app.get("/health/jira", tags=["System"])
 def health_jira():
@@ -212,13 +216,10 @@ def health_jira():
 
 @app.get("/metrics", tags=["System"])
 def metrics():
+    # Keep a minimal public liveness signal; detailed ops metrics live under /api/v1/monitoring/*.
     return {
         "status": "ok",
-        "service": settings.PROJECT_NAME,
-        "version": settings.VERSION,
-        "environment": settings.ENVIRONMENT,
         "uptime_seconds": round(time.time() - APP_STARTED_AT, 3),
-        "trace_id": get_trace_id(),
     }
 
 app.include_router(api_router, prefix=settings.API_V1_STR)

@@ -145,6 +145,47 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIsNotNone(member, "Member should have been added to the workspace")
             self.assertEqual(member.role, WorkspaceRole.QA_ENGINEER)
 
+    def test_invite_cannot_assign_owner_role(self):
+        ws_res = self.client.post("/api/v1/workspaces/", headers=self.headers, json={"name": "Owner Guard WS"})
+        ws_id = ws_res.json()["id"]
+
+        with SessionLocal() as db:
+            other_user = User(email="coowner@example.com", hashed_password="...")
+            db.add(other_user)
+            db.commit()
+
+        response = self.client.post(
+            f"/api/v1/workspaces/{ws_id}/members?email=coowner@example.com&role=owner",
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("Cannot assign OWNER", response.text)
+
+    def test_update_member_cannot_promote_to_owner(self):
+        ws_res = self.client.post("/api/v1/workspaces/", headers=self.headers, json={"name": "Promote Guard WS"})
+        ws_id = ws_res.json()["id"]
+
+        with SessionLocal() as db:
+            other_user = User(email="member@example.com", hashed_password="...")
+            db.add(other_user)
+            db.commit()
+            db.refresh(other_user)
+            other_id = cast(int, other_user.id)
+
+        invite = self.client.post(
+            f"/api/v1/workspaces/{ws_id}/members?email=member@example.com&role=admin",
+            headers=self.headers,
+        )
+        self.assertEqual(invite.status_code, 200, invite.text)
+
+        promote = self.client.put(
+            f"/api/v1/workspaces/{ws_id}/members/{other_id}",
+            headers=self.headers,
+            json={"role": "owner"},
+        )
+        self.assertEqual(promote.status_code, 400, promote.text)
+        self.assertIn("Cannot promote members to OWNER", promote.text)
+
     def test_workspace_permission_matrix_blocks_unauthorized_generate_and_publish(self):
         with SessionLocal() as db:
             owner = self.test_user
