@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.audit import log_audit
 from app.core.idempotency import idempotency_store
+from app.core.rbac import Action
 from app.core.security import decrypt_credential
 from app.models.jira import JiraConnection, JiraFieldMapping
 from app.models.subscription import PlanType, Subscription
@@ -807,7 +808,9 @@ def submit_bugs_response(request: Request, req: SubmitBugsRequest, db: Session, 
         return SubmitBugsResponse(**cached_response)
 
     try:
-        conn = get_owned_connection(db, current_user.id, req.jira_connection_id)
+        conn = get_owned_connection(
+            db, current_user.id, req.jira_connection_id, required_action=Action.PUBLISH
+        )
         assert_connection_matches_instance(conn, req.instance_url)
         adapter = get_adapter(conn)
         prefer_project_key = isinstance(adapter, JiraServerAdapter)

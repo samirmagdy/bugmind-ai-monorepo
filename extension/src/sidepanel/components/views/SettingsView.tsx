@@ -6,7 +6,7 @@ import { ActionButton, StatusBadge, StatusPanel, SurfaceCard } from '../common/D
 import LuxurySearchableSelect, { SelectOption, SelectValue } from '../common/LuxurySearchableSelect';
 import { apiRequest, readJsonResponse, throwApiErrorResponse } from '../../services/api';
 import { useI18n } from '../../i18n';
-import { normalizeApiBase } from '../../utils/url';
+import { ensureApiHostPermission, normalizeApiBase } from '../../utils/url';
 import {
   buildAdminDiagnosticReport,
   buildCapabilityFeatures,
@@ -912,10 +912,14 @@ const SettingsView: React.FC = () => {
                 type="url" 
                 value={apiBase} 
                 onChange={e => setApiBase(e.target.value)}
-                onBlur={e => {
+                onBlur={async e => {
                   const val = normalizeApiBase(e.target.value);
                   setApiBase(val);
                   chrome.storage.local.set({ 'bugmind_api_base': val });
+                  const granted = await ensureApiHostPermission(val);
+                  if (!granted) {
+                    updateSession({ error: 'Host permission required for this API endpoint.' });
+                  }
                 }}
                 className="form-input pl-9 pr-4 py-2.5 text-sm"
                 placeholder="https://api.bugmind.ai/v1"

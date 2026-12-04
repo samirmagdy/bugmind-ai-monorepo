@@ -1,14 +1,14 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from typing import List, Optional, cast
 
 from app.api import deps
+from app.core.config import settings
 from app.models.user import User
 from app.models.job import Job
 from app.schemas.job import JobResponse, EpicJobCreateRequest
-from app.services.jobs.worker import create_job, process_job
+from app.services.jobs.worker import create_job
 from app.services.jobs.queue import enqueue_job
-from app.services.jobs.epic_processor import epic_audit_processor, brd_coverage_processor, epic_test_generation_processor
 from app.services.subscription.limit_checker import LimitChecker
 from app.core.rbac import Action, require_workspace_permission
 
@@ -29,72 +29,22 @@ def _get_owned_job(db: Session, current_user: User, job_id: str) -> Job:
     return job
 
 
-def _start_job_inline(background_tasks: BackgroundTasks, job: Job, current_user: User, payload: dict) -> None:
-    connection_id = payload.get("jira_connection_id")
-    epic_key = payload.get("epic_key")
-    issue_type_id = payload.get("issue_type_id")
-    if not connection_id or not epic_key or not issue_type_id:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "JOB_PAYLOAD_INCOMPLETE",
-                "message": "This job cannot be restarted because its original request is incomplete.",
-                "user_action": "Start the workflow again from the main screen.",
-            },
-        )
-
-    if job.job_type == "epic_test_generation":
-        background_tasks.add_task(process_job, cast(str, job.id), epic_test_generation_processor, current_user, connection_id, epic_key, issue_type_id)
-        return
-
-    if job.job_type == "epic_audit":
-        background_tasks.add_task(
-            process_job,
-            cast(str, job.id),
-            epic_audit_processor,
-            current_user,
-            connection_id,
-            epic_key,
-            issue_type_id,
-            payload.get("project_key") or "",
-            payload.get("project_id"),
-            payload.get("issue_type_name"),
-        )
-        return
-
-    if job.job_type == "brd_coverage":
-        brd_text = payload.get("brd_text")
-        if not brd_text or not str(brd_text).strip():
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "BRD_TEXT_REQUIRED",
-                    "message": "This coverage job cannot be restarted because the BRD text is missing.",
-                    "user_action": "Reload the BRD attachment or paste BRD text before starting a new job.",
-                },
-            )
-        background_tasks.add_task(
-            process_job,
-            cast(str, job.id),
-            brd_coverage_processor,
-            current_user,
-            connection_id,
-            epic_key,
-            issue_type_id,
-            brd_text,
-            payload.get("project_key") or "",
-            payload.get("project_id"),
-            payload.get("issue_type_name"),
-        )
-        return
-
-    raise HTTPException(status_code=400, detail="Unsupported job type")
-
-
-def _enqueue_or_fallback(background_tasks: BackgroundTasks, job: Job, current_user: User, payload: dict) -> None:
+def _enqueue_durable(job: Job, payload: dict) -> None:
+    """Production always requires Redis queue. Dev may still fail closed for clarity."""
     if enqueue_job(job, payload):
         return
-    _start_job_inline(background_tasks, job, current_user, payload)
+
+    detail = {
+        "code": "QUEUE_UNAVAILABLE",
+        "message": "Background job queue is unavailable. The durable worker path is required.",
+        "user_action": "Retry shortly or contact support if Redis/worker is down.",
+    }
+    if settings.is_production:
+        raise HTTPException(status_code=503, detail=detail)
+
+    # Development: still fail closed so local setups notice missing Redis/worker
+    # instead of silently running work inside the API process.
+    raise HTTPException(status_code=503, detail=detail)
 
 
 def _job_workspace_id(db: Session, current_user: User) -> int:
@@ -135,12 +85,11 @@ def _clone_job_for_restart(
 @router.post("/epic-test-generation", response_model=JobResponse)
 def create_epic_test_generation_job(
     request: EpicJobCreateRequest,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user)
 ):
     workspace_id = _job_workspace_id(db, current_user)
-    LimitChecker.check_allowed(db, cast(int, current_user.id))
+    LimitChecker.check_and_increment(db, cast(int, current_user.id), "/jobs/epic-test-generation", 0)
     job = create_job(
         db=db,
         user_id=cast(int, current_user.id),
@@ -150,18 +99,17 @@ def create_epic_test_generation_job(
         workspace_id=workspace_id,
         request_payload=_job_payload(request),
     )
-    _enqueue_or_fallback(background_tasks, job, current_user, _job_payload(request))
+    _enqueue_durable(job, _job_payload(request))
     return job
 
 @router.post("/epic-audit", response_model=JobResponse)
 def create_epic_audit_job(
     request: EpicJobCreateRequest,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user)
 ):
     workspace_id = _job_workspace_id(db, current_user)
-    LimitChecker.check_allowed(db, cast(int, current_user.id))
+    LimitChecker.check_and_increment(db, cast(int, current_user.id), "/jobs/epic-audit", 0)
     job = create_job(
         db,
         cast(int, current_user.id),
@@ -171,18 +119,17 @@ def create_epic_audit_job(
         workspace_id=workspace_id,
         request_payload=_job_payload(request),
     )
-    _enqueue_or_fallback(background_tasks, job, current_user, _job_payload(request))
+    _enqueue_durable(job, _job_payload(request))
     return job
 
 @router.post("/brd-coverage-comparison", response_model=JobResponse)
 def create_brd_coverage_job(
     request: EpicJobCreateRequest,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user)
 ):
     workspace_id = _job_workspace_id(db, current_user)
-    LimitChecker.check_allowed(db, cast(int, current_user.id))
+    LimitChecker.check_and_increment(db, cast(int, current_user.id), "/jobs/brd-coverage", 0)
     if not request.brd_text or not request.brd_text.strip():
         raise HTTPException(
             status_code=400,
@@ -202,7 +149,7 @@ def create_brd_coverage_job(
         workspace_id=workspace_id,
         request_payload=_job_payload(request),
     )
-    _enqueue_or_fallback(background_tasks, job, current_user, _job_payload(request))
+    _enqueue_durable(job, _job_payload(request))
     return job
 
 @router.get("", response_model=List[JobResponse])
@@ -221,7 +168,6 @@ def get_jobs(
 @router.post("/{job_id}/retry", response_model=JobResponse)
 def retry_job(
     job_id: str,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user),
 ):
@@ -230,14 +176,13 @@ def retry_job(
         raise HTTPException(status_code=400, detail="Only failed or cancelled jobs can be retried.")
 
     job = _clone_job_for_restart(db, source_job, retry_of_job_id=cast(str, source_job.id))
-    _enqueue_or_fallback(background_tasks, job, current_user, cast(dict, job.request_payload or {}))
+    _enqueue_durable(job, cast(dict, job.request_payload or {}))
     return job
 
 
 @router.post("/{job_id}/resume", response_model=JobResponse)
 def resume_job(
     job_id: str,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user),
 ):
@@ -254,7 +199,7 @@ def resume_job(
         db.add(job)
         db.commit()
         db.refresh(job)
-    _enqueue_or_fallback(background_tasks, job, current_user, payload)
+    _enqueue_durable(job, payload)
     return job
 
 @router.get("/{job_id}", response_model=JobResponse)

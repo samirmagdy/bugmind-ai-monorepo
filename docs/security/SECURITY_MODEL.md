@@ -12,7 +12,7 @@ BugMind applies defence-in-depth: multiple independent security layers protect u
 |---|---|
 | Session tokens | JWT (HS256), signed with `SECRET_KEY` |
 | Token lifetime | Short-lived access tokens + refresh token rotation |
-| Password storage | bcrypt (via `passlib[bcrypt]`) — no plaintext |
+| Password storage | `pbkdf2_sha256` (via passlib) — no plaintext |
 | Token verification | Every protected endpoint verifies JWT signature and expiry |
 
 ---
@@ -21,8 +21,8 @@ BugMind applies defence-in-depth: multiple independent security layers protect u
 
 Jira tokens, API keys, and Xray credentials stored in the database are encrypted at rest:
 
-- **Algorithm**: AES-GCM via Python `cryptography` library
-- **Key**: `ENCRYPTION_KEY` environment variable (must be set at deploy time)
+- **Algorithm**: Fernet (AES-128-CBC + HMAC) via Python `cryptography`
+- **Key**: `ENCRYPTION_KEY` environment variable (Fernet key; must be set at deploy time)
 - **Scope**: `encrypted_jira_token`, `encrypted_ai_api_key`, `XrayCloudCredential.encrypted_*`
 
 > **Important**: Losing the `ENCRYPTION_KEY` means all stored credentials become unrecoverable. Back up this key securely (e.g., in a secrets manager).

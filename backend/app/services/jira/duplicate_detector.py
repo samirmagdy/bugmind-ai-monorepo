@@ -82,6 +82,7 @@ class DuplicateMatch(BaseModel):
     confidence: str  # "high" | "medium" | "low"
     reason: str
     url: str
+    explanation_factors: List[str] = []
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -295,6 +296,7 @@ def score_duplicate(
         similarity_score=round(total, 3),
         confidence=confidence,
         reason=", ".join(reasons).capitalize(),
+        explanation_factors=reasons,
         url="",  # Set by caller
     )
 

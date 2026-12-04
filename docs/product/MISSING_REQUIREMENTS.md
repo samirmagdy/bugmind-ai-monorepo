@@ -17,17 +17,17 @@ The next phase is focused on reliability, testability, documentation, security, 
 
 | ID | Priority | Area | Requirement |
 |---|---:|---|---|
-| RQ-AI-BUG-001 | P0 | AI Bug Generation, Audit Logs | Add AI prompt/version audit metadata |
+| RQ-AI-BUG-001 | P0 | AI Bug Generation, Audit Logs | Add AI prompt/version audit metadata — **partially done** |
 | RQ-XRAY-001 | P0 | Xray Cloud Publishing | Harden Xray Cloud folder behavior |
-| RQ-XRAY-002 | P0 | Xray Cloud, Xray Server/DC | Add Xray publish contract tests |
-| RQ-BULK-001 | P0 | Bulk Epic Workflows, Background Jobs | Replace in-process background tasks with persistent queue |
+| RQ-XRAY-002 | P0 | Xray Cloud, Xray Server/DC | Add Xray publish contract tests — **partial mock contracts exist** |
+| RQ-BULK-001 | P0 | Bulk Epic Workflows, Background Jobs | Persistent Redis queue — **done**; in-process fallback removed |
 | RQ-JIRA-001 | P0 | Jira Integration | Add Jira Cloud/Server contract tests |
-| RQ-WORKSPACE-001 | P0 | Workspace / RBAC | Enforce full workspace permission matrix |
-| RQ-SEC-001 | P0 | Security, Chrome Extension | Enforce domain allowlist in extension |
-| RQ-BILL-001 | P0 | SaaS Billing | Enforce subscription limits |
-| RQ-QA-001 | P0 | QA Automation | Add Playwright E2E tests for Chrome extension |
+| RQ-WORKSPACE-001 | P0 | Workspace / RBAC | Enforce full workspace permission matrix — **shared connection use gated** |
+| RQ-SEC-001 | P0 | Security, Chrome Extension | Domain allowlist — **done**; client PII wired |
+| RQ-BILL-001 | P0 | SaaS Billing | Enforce subscription limits — **atomic free-tier + publish gates** |
+| RQ-QA-001 | P0 | QA Automation | Playwright E2E — **smoke in CI (continue-on-error)** |
 | RQ-QA-003 | P0 | Release Management | Enforce release readiness checklist |
-| RQ-INFRA-001 | P0 | Infrastructure | Add production Redis requirement |
+| RQ-INFRA-001 | P0 | Infrastructure | Production Redis — **required for jobs** |
 | RQ-AI-BUG-002 | P1 | AI Bug Generation | Add bug quality scoring before Jira publish |
 | RQ-AI-BUG-003 | P1 | Manual Bug Generation | Add richer manual evidence support |
 | RQ-AI-TEST-001 | P1 | Test Case Generation | Add category-specific QA generation rules |

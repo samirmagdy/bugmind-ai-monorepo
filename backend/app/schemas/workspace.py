@@ -116,3 +116,7 @@ class WorkspaceUsageResponse(BaseModel):
     shared_connections_count: int
     jobs_count: int
     audit_events_count: int
+    plan: str = "free"
+    ai_usage_this_month: int = 0
+    free_tier_limit: int = 5
+    free_tier_remaining: int | None = None

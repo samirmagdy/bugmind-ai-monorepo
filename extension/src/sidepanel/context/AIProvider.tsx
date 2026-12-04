@@ -28,6 +28,7 @@ import {
 import { AIContext } from './ai-context';
 import { buildJiraReadinessItems, buildXrayTargetDefaults, getBlockingReadinessFailures, getMissingRequiredTargetFieldKeys, getProfileProjectParams, resolveProfileTargetProject } from '../services/JiraCapabilityService';
 import { addActivity } from '../utils/productivity';
+import { assertAiAllowed, sanitizeIssueContextForAi, sanitizeTextForAi } from '../utils/privacyGate';
 
 export const AIProvider: React.FC<{
   children: React.ReactNode,
@@ -369,7 +370,12 @@ export const AIProvider: React.FC<{
     };
   }, []);
 
-  const buildIssueContext = useCallback((): IssueContextPayload => buildIssueContextPayload(session.issueData), [session.issueData]);
+  const privacySettings = session.jiraCapabilityProfile?.privacy;
+
+  const buildIssueContext = useCallback((): IssueContextPayload => {
+    assertAiAllowed(privacySettings);
+    return sanitizeIssueContextForAi(buildIssueContextPayload(session.issueData), privacySettings);
+  }, [privacySettings, session.issueData]);
   const getProjectRequestParams = useCallback(() => {
     const { project_key, project_id } = buildProjectRequestParams(session.issueData);
     const profileProject = getProfileProjectParams(session.jiraCapabilityProfile);
@@ -514,18 +520,25 @@ export const AIProvider: React.FC<{
       const refs = (bug.acceptance_criteria_refs || []).slice(0, 2).join(', ');
       return `Edited example ${index + 1}: Severity=${bug.severity}; Category=${bug.category || 'Unspecified'}; Summary="${bug.summary}".${refs ? ` References=${refs}.` : ''}`;
     });
-    return `Use these user-corrected bug drafting preferences as guidance:\n${hints.join('\n')}`;
-  }, [session.bugs]);
+    return sanitizeTextForAi(
+      `Use these user-corrected bug drafting preferences as guidance:\n${hints.join('\n')}`,
+      privacySettings,
+    );
+  }, [privacySettings, session.bugs]);
 
   const buildArtifactContextFromList = useCallback((artifactsInput: SupportingArtifact[]) => {
+    if (privacySettings?.disableAttachmentMetadataExtraction) {
+      return '';
+    }
     const artifacts = (artifactsInput || []).map((artifact: SupportingArtifact) => {
       const truncated = artifact.content.length > 4000
         ? `${artifact.content.slice(0, 4000)}\n... (artifact truncated) ...`
         : artifact.content;
-      return `Attachment: ${artifact.name} (${artifact.type || 'text/plain'}, ${artifact.size} bytes)\n${truncated}`;
+      const body = sanitizeTextForAi(truncated, privacySettings);
+      return `Attachment: ${artifact.name} (${artifact.type || 'text/plain'}, ${artifact.size} bytes)\n${body}`;
     });
     return artifacts.join('\n\n');
-  }, []);
+  }, [privacySettings]);
 
   const buildArtifactContext = useCallback(() => buildArtifactContextFromList(session.supportingArtifacts || []), [buildArtifactContextFromList, session.supportingArtifacts]);
 
@@ -577,7 +590,10 @@ export const AIProvider: React.FC<{
         issue_type_id: session.selectedIssueType.id,
         issue_type_name: session.selectedIssueType.name,
         bug_count: session.bugGenerationCount,
-        supporting_context: [session.generationSupportingContext, buildGenerationLearningHints(), buildArtifactContext()].filter(Boolean).join('\n\n')
+        supporting_context: sanitizeTextForAi(
+          [session.generationSupportingContext, buildGenerationLearningHints(), buildArtifactContext()].filter(Boolean).join('\n\n'),
+          privacySettings,
+        ),
       };
       const res = await apiRequest(`${apiBase}/ai/generate`, {
         method: 'POST',
@@ -663,7 +679,7 @@ export const AIProvider: React.FC<{
         });
       }
     }
-  }, [apiBase, authToken, buildArtifactContext, buildGenerationLearningHints, buildIssueContext, currentTabId, fetchUsage, getProjectRequestParams, logDebug, normalizeGapAnalysisSummary, refreshAuthToken, session.bugGenerationCount, session.generationSupportingContext, session.instanceUrl, session.issueData, session.jiraCapabilityProfile, session.jiraConnectionId, session.selectedIssueType, setTabSessions, toFrontendBug, updateSession]);
+  }, [apiBase, authToken, buildArtifactContext, buildGenerationLearningHints, buildIssueContext, currentTabId, fetchUsage, getProjectRequestParams, logDebug, normalizeGapAnalysisSummary, refreshAuthToken, session.bugGenerationCount, session.generationSupportingContext, session.instanceUrl, session.issueData, session.jiraCapabilityProfile, session.jiraConnectionId, session.selectedIssueType, setTabSessions, toFrontendBug, privacySettings, updateSession]);
 
   const generateTestCases = useCallback(async () => {
     if (generateTestsInFlightRef.current) return;
@@ -704,10 +720,10 @@ export const AIProvider: React.FC<{
         issue_type_id: session.selectedIssueType.id,
         issue_type_name: session.selectedIssueType.name,
         test_categories: session.testGenerationTypes?.length ? session.testGenerationTypes : undefined,
-        supporting_context: [
-          session.generationSupportingContext,
-          buildArtifactContext()
-        ].filter(Boolean).join('\n\n')
+        supporting_context: sanitizeTextForAi(
+          [session.generationSupportingContext, buildArtifactContext()].filter(Boolean).join('\n\n'),
+          privacySettings,
+        ),
       };
       const res = await apiRequest(`${apiBase}/ai/test-cases`, {
         method: 'POST',
@@ -800,7 +816,7 @@ export const AIProvider: React.FC<{
         });
       }
     }
-  }, [apiBase, authToken, buildArtifactContext, buildIssueContext, currentTabId, fetchUsage, getProjectRequestParams, normalizeFrontendTestCase, refreshAuthToken, session.generationSupportingContext, session.instanceUrl, session.issueData, session.jiraCapabilityProfile, session.jiraConnectionId, session.selectedIssueType, session.testGenerationTypes, setTabSessions, updateSession]);
+  }, [apiBase, authToken, buildArtifactContext, buildIssueContext, currentTabId, fetchUsage, getProjectRequestParams, normalizeFrontendTestCase, refreshAuthToken, session.generationSupportingContext, session.instanceUrl, session.issueData, session.jiraCapabilityProfile, session.jiraConnectionId, session.selectedIssueType, session.testGenerationTypes, setTabSessions, privacySettings, updateSession]);
 
   const publishTestCasesToXray = useCallback(async () => {
     if (publishXrayInFlightRef.current) return;
@@ -958,17 +974,17 @@ export const AIProvider: React.FC<{
       for (const manualInput of manualInputs) {
         const payload: AIGenerationRequestPayload = {
           issue_context: session.issueData ? buildIssueContext() : undefined,
-          selected_text: session.issueData ? undefined : manualInput.text,
+          selected_text: session.issueData ? undefined : sanitizeTextForAi(manualInput.text, privacySettings),
           jira_connection_id: session.jiraConnectionId,
           instance_url: session.instanceUrl,
           project_key: projectKey || 'MANUAL',
           project_id: projectId,
           issue_type_id: session.selectedIssueType.id,
           issue_type_name: session.selectedIssueType.name,
-          user_description: manualInput.text,
+          user_description: sanitizeTextForAi(manualInput.text, privacySettings),
           bug_count: 1,
           supporting_context: [
-            manualInput.supportingContext,
+            sanitizeTextForAi(manualInput.supportingContext || '', privacySettings),
             buildGenerationLearningHints(),
             buildArtifactContextFromList(manualInput.supportingArtifacts || [])
           ].filter(Boolean).join('\n\n')
@@ -1032,7 +1048,7 @@ export const AIProvider: React.FC<{
       manualGenerateInFlightRef.current = false;
       updateSession({ loading: false });
     }
-  }, [apiBase, authToken, buildArtifactContextFromList, buildGenerationLearningHints, buildIssueContext, fetchUsage, getProjectRequestParams, logDebug, refreshAuthToken, session, toFrontendBug, updateSession]);
+  }, [apiBase, authToken, buildArtifactContextFromList, buildGenerationLearningHints, buildIssueContext, fetchUsage, getProjectRequestParams, logDebug, privacySettings, refreshAuthToken, session, toFrontendBug, updateSession]);
 
   const regenerateBug = useCallback(async (index: number, refinementPrompt?: string) => {
     const bug = session.bugs[index];
@@ -1051,13 +1067,16 @@ export const AIProvider: React.FC<{
         bug_count: 1,
         focus_bug_summary: bug.summary,
         refinement_prompt: refinementPrompt || `Refine this finding as a stronger ${bug.category || 'functional'} bug with severity ${bug.severity}.`,
-        supporting_context: [
-          session.generationSupportingContext,
-          buildGenerationLearningHints(),
-          buildArtifactContext(),
-          `Current draft evidence: ${(bug.evidence || []).join('; ')}`,
-          `Current AC references: ${(bug.acceptance_criteria_refs || []).join(', ')}`
-        ].filter(Boolean).join('\n\n')
+        supporting_context: sanitizeTextForAi(
+          [
+            session.generationSupportingContext,
+            buildGenerationLearningHints(),
+            buildArtifactContext(),
+            `Current draft evidence: ${(bug.evidence || []).join('; ')}`,
+            `Current AC references: ${(bug.acceptance_criteria_refs || []).join(', ')}`,
+          ].filter(Boolean).join('\n\n'),
+          privacySettings,
+        ),
       };
       const res = await apiRequest(`${apiBase}/ai/generate`, {
         method: 'POST',
@@ -1101,7 +1120,7 @@ export const AIProvider: React.FC<{
     } finally {
       updateSession({ loading: false });
     }
-  }, [apiBase, authToken, buildArtifactContext, buildGenerationLearningHints, buildIssueContext, currentTabId, getProjectRequestParams, refreshAuthToken, session.bugs, session.generationSupportingContext, session.instanceUrl, session.issueData, session.jiraConnectionId, session.selectedIssueType, setTabSessions, toFrontendBug, updateSession]);
+  }, [apiBase, authToken, buildArtifactContext, buildGenerationLearningHints, buildIssueContext, currentTabId, getProjectRequestParams, privacySettings, refreshAuthToken, session.bugs, session.generationSupportingContext, session.instanceUrl, session.issueData, session.jiraConnectionId, session.selectedIssueType, setTabSessions, toFrontendBug, updateSession]);
 
   const validateBug = useCallback(async (index: number): Promise<boolean> => {
     const bug = session.bugs[index];
@@ -1492,7 +1511,7 @@ export const AIProvider: React.FC<{
         instance_url: session.instanceUrl,
         project_key: projectKey,
         project_id: projectId,
-        supporting_context: session.generationSupportingContext,
+        supporting_context: sanitizeTextForAi(session.generationSupportingContext || '', privacySettings),
         })
       });
       if (!res.ok) {
@@ -1525,7 +1544,7 @@ export const AIProvider: React.FC<{
     } finally {
       updateSession({ loading: false });
     }
-  }, [apiBase, authToken, fetchUsage, getProjectRequestParams, getSelectedBulkStories, normalizeFrontendTestCase, refreshAuthToken, session.generationSupportingContext, session.instanceUrl, session.jiraConnectionId, session.selectedIssueType, updateSession]);
+  }, [apiBase, authToken, fetchUsage, getProjectRequestParams, getSelectedBulkStories, normalizeFrontendTestCase, refreshAuthToken, session.generationSupportingContext, session.instanceUrl, session.jiraConnectionId, session.selectedIssueType, updateSession, privacySettings]);
 
   const bulkAnalyzeStories = useCallback(async () => {
     const stories = getSelectedBulkStories();
@@ -1591,7 +1610,7 @@ export const AIProvider: React.FC<{
         body: JSON.stringify({
         jira_connection_id: session.jiraConnectionId,
         stories,
-        brd_text: session.bulkBrdText,
+        brd_text: sanitizeTextForAi(session.bulkBrdText, privacySettings),
         issue_type_id: session.selectedIssueType.id,
         issue_type_name: session.selectedIssueType.name,
         instance_url: session.instanceUrl,
@@ -1620,7 +1639,7 @@ export const AIProvider: React.FC<{
     } finally {
       updateSession({ loading: false });
     }
-  }, [apiBase, authToken, fetchUsage, getProjectRequestParams, getSelectedBulkStories, normalizeGapAnalysisSummary, refreshAuthToken, session.bulkBrdText, session.instanceUrl, session.jiraConnectionId, session.selectedIssueType, toFrontendBug, updateSession]);
+  }, [apiBase, authToken, fetchUsage, getProjectRequestParams, getSelectedBulkStories, normalizeGapAnalysisSummary, refreshAuthToken, session.bulkBrdText, session.instanceUrl, session.jiraConnectionId, session.selectedIssueType, toFrontendBug, updateSession, privacySettings]);
 
   const bulkLoadAttachmentAsBrd = useCallback(async (attachmentId: string) => {
     if (!session.jiraConnectionId || !attachmentId) return;

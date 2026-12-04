@@ -11,6 +11,15 @@ services:
       - postgres
       - redis
 
+  worker:
+    build: ./backend
+    command: python -m app.services.jobs.worker_main
+    env_file:
+      - .env
+    depends_on:
+      - postgres
+      - redis
+
   postgres:
     image: postgres:15-alpine
     environment:

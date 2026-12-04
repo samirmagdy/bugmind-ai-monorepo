@@ -116,10 +116,12 @@ const SetupView: React.FC = () => {
                   type="url" 
                   value={apiBase} 
                   onChange={e => setApiBase(e.target.value)}
-                  onBlur={e => {
+                  onBlur={async e => {
                     const val = normalizeApiBase(e.target.value);
                     setApiBase(val);
                     chrome.storage.local.set({ 'bugmind_api_base': val });
+                    const { ensureApiHostPermission } = await import('../../utils/url');
+                    await ensureApiHostPermission(val);
                   }}
                   className="form-input pl-9 pr-4 py-2.5 text-sm"
                   placeholder="https://api.bugmind.ai/v1"

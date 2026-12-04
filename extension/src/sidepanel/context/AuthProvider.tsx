@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { decodeStoredToken, obfuscate } from '../utils/StorageObfuscator';
 import { apiRequest, readJsonResponse, throwApiErrorResponse } from '../services/api';
 import { AuthRefreshRequestPayload, AuthTokenResponsePayload } from '../services/contracts';
@@ -14,13 +14,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode, logDebug: (tag:
   const [storageLoaded, setStorageLoaded] = useState(false);
   const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
 
-  // Auth/Setup Form States
+  // Keep credentials out of the shared context memo — local component state / refs only.
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [resetCode, setResetCode] = useState('');
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
-  const [rememberMe, setRememberMe] = useState(true);
+  // Session-first: Remember Me defaults off and never persists JWTs to local storage.
+  const [rememberMe, setRememberMe] = useState(false);
+  const refreshInFlightRef = useRef<Promise<string | null> | null>(null);
 
   const setGlobalViewWithLog = useCallback((view: View) => {
     logDebug('VIEW-CHG', `Transitioning to ${view.toUpperCase()}`);
@@ -29,7 +31,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode, logDebug: (tag:
 
   useEffect(() => {
     logDebug('AUTH-INIT', 'Checking storage for existing session...');
-    chrome.storage.local.get(['bugmind_api_base', 'bugmind_token', 'bugmind_refresh_token', 'bugmind_email', 'bugmind_remember_me'], (local) => {
+    chrome.storage.local.get(['bugmind_api_base', 'bugmind_email', 'bugmind_remember_me'], (local) => {
       if (local.bugmind_api_base) {
         const normalized = normalizeApiBase(local.bugmind_api_base as string);
         setApiBase(normalized);
@@ -38,21 +40,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode, logDebug: (tag:
         }
       }
       if (local.bugmind_email) setEmail(local.bugmind_email as string);
-      if (local.bugmind_remember_me !== undefined) setRememberMe(local.bugmind_remember_me as boolean);
-      
-      // Phase 3: Check session storage first (highest priority) then local
+      if (local.bugmind_remember_me !== undefined) setRememberMe(Boolean(local.bugmind_remember_me));
+
+      // Purge any legacy JWTs from local storage (session-first policy).
+      chrome.storage.local.remove(['bugmind_token', 'bugmind_refresh_token']);
+
       chrome.storage.session.get(['bugmind_token', 'bugmind_refresh_token'], (session) => {
-        const tokenValue = (session.bugmind_token as string || local.bugmind_token as string);
-        const refreshTokenValue = (session.bugmind_refresh_token as string || local.bugmind_refresh_token as string);
-        const token = decodeStoredToken(tokenValue);
-        const refreshed = decodeStoredToken(refreshTokenValue);
-        
+        const token = decodeStoredToken(session.bugmind_token as string | undefined);
+        const refreshed = decodeStoredToken(session.bugmind_refresh_token as string | undefined);
+
         if (token) {
           setAuthToken(token);
           if (refreshed) setRefreshToken(refreshed);
-          logDebug('AUTH-LOAD', `Token found ${session.bugmind_token ? '(session)' : '(local)'}. Verifying...`);
+          logDebug('AUTH-LOAD', 'Token found (session). Verifying...');
         } else {
-          logDebug('AUTH-LOAD', 'No token found in storage.');
+          logDebug('AUTH-LOAD', 'No session token found.');
           setGlobalView('auth');
           setInitializing(false);
         }
@@ -66,6 +68,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode, logDebug: (tag:
       chrome.storage.session.remove(['bugmind_token', 'bugmind_refresh_token'], () => {
         setAuthToken(null);
         setRefreshToken(null);
+        setPassword('');
+        setConfirmPassword('');
+        setResetCode('');
         clearSessions();
         setGlobalViewWithLog('auth');
         logDebug('LOGOUT', 'Logged out and cleared auth tokens');
@@ -75,39 +80,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode, logDebug: (tag:
 
   const refreshSession = useCallback(async (): Promise<string | null> => {
     if (!refreshToken) return null;
-    try {
-      const payload: AuthRefreshRequestPayload = { refresh_token: refreshToken };
-      const res = await apiRequest(`${apiBase}/auth/refresh`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        timeoutMs: 10000,
-        onDebug: logDebug
-      });
-      if (!res.ok) {
-        await throwApiErrorResponse(res, `Refresh failed (${res.status})`);
-      }
-      const data = await readJsonResponse<AuthTokenResponsePayload>(res);
-      const secureAccessToken = obfuscate(data.access_token);
-      const secureRefreshToken = obfuscate(data.refresh_token);
-      setAuthToken(data.access_token);
-      setRefreshToken(data.refresh_token);
-      chrome.storage.session.set({ bugmind_token: secureAccessToken, bugmind_refresh_token: secureRefreshToken });
-      if (rememberMe) {
-        chrome.storage.local.set({ bugmind_token: secureAccessToken, bugmind_refresh_token: secureRefreshToken });
-      } else {
-        chrome.storage.local.remove(['bugmind_token', 'bugmind_refresh_token']);
-      }
-      return data.access_token;
-    } catch (err) {
-      chrome.storage.local.remove(['bugmind_token', 'bugmind_refresh_token']);
-      chrome.storage.session.remove(['bugmind_token', 'bugmind_refresh_token']);
-      setAuthToken(null);
-      setRefreshToken(null);
-      setGlobalViewWithLog('auth');
-      logDebug('AUTH-REFRESH-ERR', String(err));
-      return null;
+    if (refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
     }
-  }, [apiBase, logDebug, refreshToken, rememberMe, setGlobalViewWithLog]);
+
+    const run = (async (): Promise<string | null> => {
+      try {
+        const payload: AuthRefreshRequestPayload = { refresh_token: refreshToken };
+        const res = await apiRequest(`${apiBase}/auth/refresh`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+          timeoutMs: 10000,
+          onDebug: logDebug
+        });
+        if (!res.ok) {
+          await throwApiErrorResponse(res, `Refresh failed (${res.status})`);
+        }
+        const data = await readJsonResponse<AuthTokenResponsePayload>(res);
+        const secureAccessToken = obfuscate(data.access_token);
+        const secureRefreshToken = obfuscate(data.refresh_token);
+        setAuthToken(data.access_token);
+        setRefreshToken(data.refresh_token);
+        chrome.storage.session.set({ bugmind_token: secureAccessToken, bugmind_refresh_token: secureRefreshToken });
+        // Never persist JWTs to local storage — rememberMe only keeps email preference.
+        chrome.storage.local.remove(['bugmind_token', 'bugmind_refresh_token']);
+        chrome.storage.local.set({ bugmind_remember_me: rememberMe, bugmind_email: email });
+        return data.access_token;
+      } catch (err) {
+        chrome.storage.local.remove(['bugmind_token', 'bugmind_refresh_token']);
+        chrome.storage.session.remove(['bugmind_token', 'bugmind_refresh_token']);
+        setAuthToken(null);
+        setRefreshToken(null);
+        setGlobalViewWithLog('auth');
+        logDebug('AUTH-REFRESH-ERR', String(err));
+        return null;
+      } finally {
+        refreshInFlightRef.current = null;
+      }
+    })();
+
+    refreshInFlightRef.current = run;
+    return run;
+  }, [apiBase, email, logDebug, refreshToken, rememberMe, setGlobalViewWithLog]);
 
   const value = useMemo(() => ({
     globalView, setGlobalView: setGlobalViewWithLog,
@@ -126,11 +140,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode, logDebug: (tag:
     rememberMe, setRememberMe,
     handleLogout
   }), [
-    globalView, setGlobalViewWithLog, 
+    globalView, setGlobalViewWithLog,
     initializing, authToken, refreshToken, refreshSession,
-    storageLoaded, apiBase, email, 
+    storageLoaded, apiBase, email,
     password, confirmPassword, resetCode,
-    authMode, rememberMe, 
+    authMode, rememberMe,
     handleLogout
   ]);
 

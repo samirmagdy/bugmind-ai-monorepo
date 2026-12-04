@@ -527,6 +527,16 @@ def get_workspace_usage(
 ):
     if not check_permission(db, cast(int, current_user.id), workspace_id, Action.AUDIT_READ):
         raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    from app.services.subscription.limit_checker import LimitChecker
+
+    sub = LimitChecker.get_or_create_subscription(db, cast(int, current_user.id))
+    plan = str(sub.plan.value if hasattr(sub.plan, "value") else sub.plan)
+    if not sub.is_active:
+        plan = "free"
+    usage_count = LimitChecker.monthly_usage_count(db, cast(int, current_user.id))
+    remaining = None if plan != "free" else max(0, LimitChecker.FREE_LIMIT - usage_count)
+
     return WorkspaceUsageResponse(
         workspace_id=workspace_id,
         members_count=db.query(WorkspaceMember).filter(WorkspaceMember.workspace_id == workspace_id).count(),
@@ -534,4 +544,8 @@ def get_workspace_usage(
         shared_connections_count=db.query(JiraConnection).filter(JiraConnection.workspace_id == workspace_id, JiraConnection.is_shared).count(),
         jobs_count=db.query(Job).filter(Job.workspace_id == workspace_id).count(),
         audit_events_count=db.query(AuditLog).filter(AuditLog.workspace_id == workspace_id).count(),
+        plan=plan,
+        ai_usage_this_month=usage_count,
+        free_tier_limit=LimitChecker.FREE_LIMIT,
+        free_tier_remaining=remaining,
     )

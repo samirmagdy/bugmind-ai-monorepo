@@ -9,7 +9,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, status, Body
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, status, Body  # Query kept for limit params
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from redis.exceptions import RedisError
@@ -26,9 +26,8 @@ router = APIRouter()
 
 async def verify_monitoring_token(
     x_monitoring_token: Optional[str] = Header(None, alias="X-Monitoring-Token"),
-    token: Optional[str] = Query(None),
 ) -> None:
-    """Fail closed: monitoring routes stay locked until a secret is configured."""
+    """Fail closed: header-only auth (no query-string tokens that leak into access logs)."""
     expected = (settings.MONITORING_SECRET_TOKEN or "").strip()
     if not expected:
         raise HTTPException(
@@ -36,7 +35,7 @@ async def verify_monitoring_token(
             detail="Monitoring endpoints are disabled until MONITORING_SECRET_TOKEN is configured",
         )
 
-    provided = (x_monitoring_token or token or "").strip()
+    provided = (x_monitoring_token or "").strip()
     if not provided or not secrets.compare_digest(provided, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
