@@ -158,7 +158,6 @@ export const AIProvider: React.FC<{
           payload: {
             ...payload,
             apiBase,
-            authToken: authToken || undefined,
           }
         },
         (response: BulkWorkerResponsePayload<T> | undefined) => {
@@ -178,7 +177,7 @@ export const AIProvider: React.FC<{
         }
       );
     });
-  }, [apiBase, authToken, currentTabId]);
+  }, [apiBase, currentTabId]);
 
   useEffect(() => {
     const handler = (message: { action?: string; tabId?: number; payload?: BulkProgressPayload }) => {

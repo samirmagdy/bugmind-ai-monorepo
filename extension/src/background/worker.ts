@@ -114,11 +114,17 @@ function storageSessionGet<T extends Record<string, unknown>>(keys: string[]): P
   }));
 }
 
+function isTrustedExtensionSender(sender: chrome.runtime.MessageSender): boolean {
+  // Only extension pages (side panel / options) may trigger privileged bulk API actions.
+  // Content scripts always include sender.tab and must not drive authenticated backend calls.
+  return sender.id === chrome.runtime.id && typeof sender.tab === 'undefined';
+}
+
 async function getWorkerAuthContext(payload?: Record<string, unknown>): Promise<{ apiBase: string; token: string }> {
   const local = await storageLocalGet<Record<string, unknown>>(['bugmind_api_base', 'bugmind_token']);
   const session = await storageSessionGet<Record<string, unknown>>(['bugmind_token']);
-  const explicitToken = typeof payload?.authToken === 'string' ? payload.authToken : '';
-  const token = explicitToken || decodeStoredToken((session.bugmind_token || local.bugmind_token) as string | undefined);
+  // Never accept Bearer tokens from message payloads — only session/local storage owned by the extension.
+  const token = decodeStoredToken((session.bugmind_token || local.bugmind_token) as string | undefined);
   const apiBase = normalizeApiBase(typeof payload?.apiBase === 'string' ? payload.apiBase : local.bugmind_api_base as string | undefined);
 
   if (!token) throw new Error('Bulk action requires an authenticated BugMind session.');
@@ -528,8 +534,12 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
 });
 
 // 3. Listen for Sidepanel Requests (Initial Hydration)
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.action) {
+    if (!isTrustedExtensionSender(sender)) {
+      sendResponse({ ok: false, error: 'Bulk actions are restricted to the BugMind side panel.' });
+      return false;
+    }
     handleBulkAction(message as BulkMessage)
       .then((result) => sendResponse({ ok: true, result }))
       .catch((err: unknown) => {
@@ -563,7 +573,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === 'JIRA_CONTEXT_CHANGED') {
-    const sender = _sender as chrome.runtime.MessageSender;
     const tabId = sender.tab?.id;
     const nextUrl = (message as JiraContextChangedMessage).url || sender.tab?.url;
 

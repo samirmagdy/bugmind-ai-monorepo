@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import logging
 import secrets
-from typing import Dict, Optional
+from typing import Dict, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordRequestForm
@@ -170,6 +170,12 @@ def google_login(request: GoogleLoginRequest, http_request: Request, db: Session
         if user and user.google_subject and user.google_subject != google_profile["google_subject"]:
             raise HTTPException(status_code=409, detail="Google account is already linked to another user")
         if user:
+            # Never silently attach Google to an existing password account (account-takeover vector).
+            if user.hashed_password:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An account with this email already exists. Sign in with your password, then link Google from settings.",
+                )
             user.google_subject = google_profile["google_subject"]
             user.email_verified_at = user.email_verified_at or datetime.now(timezone.utc)
             db.add(user)
@@ -200,7 +206,16 @@ def refresh_token(request: RefreshTokenRequest, http_request: Request, db: Sessi
         raise HTTPException(status_code=400, detail="Invalid token")
 
     session = db.query(RefreshSession).filter(RefreshSession.token_jti == token_jti).first()
-    if not session or session.revoked_at is not None or _is_expired(session.expires_at):
+    if not session:
+        raise HTTPException(status_code=400, detail="Invalid token")
+
+    # Reuse of a rotated/revoked refresh token is treated as theft: kill the whole family.
+    if session.revoked_at is not None:
+        _revoke_all_refresh_sessions(db, cast(int, session.user_id))
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid token")
+
+    if _is_expired(session.expires_at):
         raise HTTPException(status_code=400, detail="Invalid token")
 
     user = db.query(User).filter(User.id == int(user_id)).first()

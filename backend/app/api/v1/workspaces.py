@@ -126,6 +126,12 @@ def add_workspace_member(
 ):
     if not check_permission(db, cast(int, current_user.id), workspace_id, Action.MEMBERS_MANAGE):
         raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    if role == WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot assign OWNER via invite. Transfer ownership with a dedicated owner-only flow.",
+        )
     
     # Check if user exists
     user = db.query(User).filter(User.email == email).first()
@@ -199,6 +205,12 @@ def update_member_role(
         
     if member.role == WorkspaceRole.OWNER:
         raise HTTPException(status_code=400, detail="Cannot change owner role")
+
+    if member_in.role == WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot promote members to OWNER via role update. Transfer ownership with a dedicated owner-only flow.",
+        )
         
     member.role = member_in.role
     db.add(member)

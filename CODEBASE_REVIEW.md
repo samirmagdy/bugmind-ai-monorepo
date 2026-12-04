@@ -1,172 +1,130 @@
 # BugMind AI — Full Repository Review
 
-**Date:** 2026-12-04  
-**Branch baseline:** `main` @ `65867811`  
-**Scope:** Backend (FastAPI), Chrome Extension (MV3/React/TS), infra, CI, docs  
-**Verdict:** **Near-ready for controlled beta** — not yet ready for broad paid SaaS / Chrome Web Store scale without closing the items below.
+**Date:** 2026-12-04 (updated after deep-dive passes)  
+**Branch:** `cursor/full-repo-review-3584`  
+**Scope:** Backend, Chrome Extension MV3, infra/CI/docs  
+**Verdict:** **Near-ready for invite-only beta** — not ready for broad paid SaaS / Chrome Web Store scale.
+
+Deep dives informed this document: architecture/ops, backend security, and extension MV3 reviews.
 
 ---
 
 ## Executive summary
 
-BugMind is a well-structured monorepo with real production thinking: Fernet-encrypted Jira credentials, JWT access + refresh rotation, SSRF guards on Jira URLs, Stripe webhook signature checks, workspace RBAC matrix, Redis job queue + worker, PII redaction on both client and server, and a production readiness gate script.
+BugMind is past prototype: Fernet credentials, JWT + refresh sessions, SSRF URL guards, Stripe signature checks, workspace RBAC skeleton, Redis job worker, dual PII utilities, and CI with pytest + extension build.
 
-The codebase is past “prototype.” Remaining risk is concentrated in **fail-open ops endpoints**, **RBAC gaps on shared Jira connections**, **free-tier billing races**, **oversized UI modules**, and **shallow E2E coverage**.
+Remaining launch risk clusters around **tenant/billing completeness**, **extension privilege boundaries**, **privacy controls that are UI-only**, and **ops/CI gaps**. Several Critical/High items found in review were **patched in this PR**.
 
-| Area | Score | Notes |
+| Area | Score |
+|---|---|
+| Architecture | Strong |
+| Auth & crypto | Strong (improved this PR) |
+| Tenant / RBAC | Mixed |
+| Extension MV3 | Good core / High messaging & privacy gaps remain |
+| Billing | Partial |
+| Tests | Unit good / E2E weak |
+| Production readiness | Near-ready for closed beta |
+
+---
+
+## Fixed in this review PR
+
+| ID | Severity | Fix |
 |---|---|---|
-| Architecture | Strong | Clear backend/extension/worker split |
-| Auth & crypto | Strong | Short-lived JWT + refresh sessions; Fernet at rest |
-| Tenant / RBAC | Mixed | Matrix exists; not applied consistently on Jira routes |
-| Extension MV3 | Good | Side panel + SW + content script solid; permissions broad for Server/DC |
-| Billing | Partial | Limits enforced on AI paths; race + incomplete job accounting |
-| Observability | Mixed | Health + monitoring module; was fail-open without secret |
-| Tests | Good unit / weak E2E | ~3k lines backend tests; Playwright smoke only |
-| Docs accuracy | Mixed | Some crypto/hash claims outdated vs code |
-| Production readiness | Near-ready | Fix Critical/High before wider rollout |
+| C1 | Critical | Monitoring routes fail-closed without `MONITORING_SECRET_TOKEN` + constant-time compare |
+| C2 | Critical | Service worker bulk actions require trusted extension sender (no content-script); stop accepting `authToken` in message payloads |
+| H-OWN | High | Cannot invite/promote `OWNER` via member APIs |
+| H-GOOG | High | Google login no longer silently links to existing password accounts |
+| H-REFRESH | High | Refresh-token reuse revokes the entire session family |
+| H-SSRF | High | Jira URL validation fails closed when DNS resolution fails |
 
 ---
 
-## Critical findings
+## Still open — Critical / High
 
-### C1. Monitoring endpoints were fail-open without `MONITORING_SECRET_TOKEN`
-**Where:** `backend/app/api/v1/monitoring.py`  
-**Issue:** `verify_monitoring_token` previously skipped auth when the secret was unset, exposing `/monitoring/queue`, `/monitoring/worker`, `/monitoring/errors`, and the deploy webhook.  
-**Impact:** Queue stats, job failure details, and error log tails publicly readable on misconfigured deploys.  
-**Status:** **Fixed in this review** — fail-closed (503 until configured), constant-time compare, regression tests in `tests/test_monitoring_auth.py`.
+### Extension
+1. **No API `host_permissions` for BugMind backend** — manifest only allows Atlassian; SW/sidepanel `fetch` to Render may fail under MV3 without declaring/requesting the API host.
+2. **Token storage remains XOR obfuscation** — Remember Me still persists JWTs in `chrome.storage.local`.
+3. **`redactForAi` / `maskSensitiveData` not wired into AI payloads** — privacy toggles are UI-only; raw issue text still sent.
+4. **Google OIDC `nonce` generated client-side but not verified** (client or backend `tokeninfo` path).
+5. **Auth refresh lacks single-flight lock** — concurrent 401s can race rotating refresh tokens.
+6. **Optional host permissions remain extremely broad** (`*://*/browse|issues|rest/*`).
 
----
+### Backend / SaaS
+7. **Shared Jira connections usable by any workspace member** (including VIEWER) via `get_owned_connection`.
+8. **Free-tier limit race** — `check_allowed` then later `record_usage`; Jira publish paths lack `LimitChecker`.
+9. **Jobs fall back to in-process `BackgroundTasks` when Redis enqueue fails** — silent durability downgrade.
+10. **Multi-tenant model uneven** — nullable `workspace_id` on some entities; job list is owner-user scoped.
+11. **`ENVIRONMENT` defaults to development unless `RENDER`** — mis-set deploys weaken rate limits / CORS / private-host gates.
+12. **Untrusted `X-Forwarded-For` for rate-limit identity**.
 
-## High findings
-
-### H1. Shared Jira connections usable by any workspace member
-**Where:** `backend/app/services/jira/connection_service.py` (`get_owned_connection`)  
-**Issue:** Membership + `is_shared` is enough to call projects/issues/bulk/attachments. VIEWER can exercise shared credentials.  
-**Fix:** Gate shared-connection *use* on `AI_GENERATE` / `PUBLISH` / `CONNECTIONS_MANAGE` as appropriate; keep ownership checks for mutate paths.
-
-### H2. Free-tier limit race
-**Where:** `LimitChecker.check_allowed` then later `record_usage` in `api/v1/ai.py`  
-**Issue:** Concurrent requests can all pass the free limit of 5 before any usage row is written. Jobs check limits but do not always record usage the same way.  
-**Fix:** Atomic check-and-increment (DB transaction / `SELECT … FOR UPDATE` or Redis counter).
-
-### H3. Optional host permissions are extremely broad
-**Where:** `extension/public/manifest.json`  
-**Issue:** `*://*/browse|issues|rest/api|rest/raven/*` covers any origin once granted — needed for Jira Server/DC, painful for CWS review and XSS blast radius.  
-**Fix:** Document optional permission UX; prefer user-entered host allowlist that requests only that origin; tighten patterns where possible.
-
-### H4. Token storage is obfuscation, not encryption
-**Where:** `extension/.../StorageObfuscator.ts`, `AuthProvider.tsx`  
-**Issue:** XOR + fixed salt; “Remember me” persists tokens in `chrome.storage.local`.  
-**Fix:** Prefer `chrome.storage.session` only; if persistence is required, document residual risk and rotate refresh tokens aggressively (already partially done).
-
-### H5. God components threaten maintainability
-**Where:** `MainView.tsx` (~2711), `SettingsView.tsx` (~2141), `AIProvider.tsx` (~1689), `BugMindContext.tsx` (~907), `api/v1/jira.py` (~1038)  
-**Issue:** Hard to test, review, and safely change.  
-**Fix:** Split by workflow (generate / publish / bulk / settings sections) and move API orchestration into services.
-
-### H6. Playwright E2E is smoke-only and not in CI
-**Where:** `extension/tests/e2e/extension-smoke.spec.ts`, `.github/workflows/ci.yml`  
-**Issue:** Manifest + SW load only; no auth, generate, publish, or bulk flows. CI runs lint/build, not Playwright.  
-**Fix:** Add CI job for smoke; expand scenarios from `docs/qa/E2E_SCENARIOS.md`.
+### Ops / Store
+13. **CI thin** — no Playwright, coverage floors, `pip-audit`/`npm audit`, or readiness gate.
+14. **Render free Postgres/KV** not durable SaaS data plane.
+15. **Chrome Store draft privacy copy** overclaims local-only / “PII never leaves browser” vs actual backend/AI flow.
+16. **God components** — `MainView` ~2711, `SettingsView` ~2141, `AIProvider` ~1689, `jira.py` ~1038.
 
 ---
 
-## Medium findings
+## Medium (selected)
 
-| ID | Finding | Location |
-|---|---|---|
-| M1 | Docs claim bcrypt + AES-GCM; code uses `pbkdf2_sha256` + Fernet | `docs/security/SECURITY_MODEL.md`, `security.py` |
-| M2 | Default `EXTENSION_ORIGINS` hardcodes a specific extension ID | `config.py` |
-| M3 | `docker-compose.yml` has no job worker service | `docker-compose.yml` |
-| M4 | Redis `maxmemoryPolicy: noeviction` on free Key Value plan | `render.yaml` |
-| M5 | Monitoring token accepted via query string (leaks in access logs) | `monitoring.py` |
-| M6 | Dependency guard script is pattern-grep, not `pip-audit`/`npm audit` in CI | `infra/security/check_dependencies.sh` |
-| M7 | Health responses expose `environment` and AI model name | `main.py` |
-| M8 | Domain allowlist exists in SW but user-configurable hosts stored client-side | `worker.ts` |
-| M9 | `sameContext` uses `JSON.stringify` on every tab refresh | `worker.ts` |
-| M10 | SW primes **all** tabs on startup (`refreshExistingTabs`) | `worker.ts` |
+- Monitoring token still accepted via query string (prefer header-only).
+- Stripe webhook signature OK but no `event.id` idempotency.
+- Body size guard only inspects `Content-Length`.
+- Bootstrap connection query omits `is_shared` filter (defense-in-depth gap).
+- Docs lag code on several P0s (queue worker, domain allowlist, AI audit metadata partially done).
+- `docker-compose.yml` has no job worker.
+- Dependency guard script is cosmetic grep, not real audit in CI.
+- Public `/metrics` / detailed `/health*` info disclosure.
 
 ---
 
-## Low findings
+## Strengths
 
-- Stale root docs (`DEPLOYMENT_SUCCESS.md`, dated `CODEBASE_REVIEW` claims) drift from current gates.
-- Passlib still pulls deprecated `crypt` (Python 3.13 warning).
-- Large embedded AI prompts in `bug_generator.py` hinder versioning/A/B.
-- No coverage reporting in CI (`RQ-QA-002`).
-
----
-
-## Strengths (keep these)
-
-1. **Startup secret validation** rejects placeholder `SECRET_KEY` / `ENCRYPTION_KEY`.
-2. **JWT** with issuer/audience, JTI, refresh session revoke-on-rotate.
-3. **Jira URL SSRF controls** + production SSL enforcement.
-4. **Stripe webhooks** require signature secret.
-5. **Workspace RBAC** enforced on workspaces, AI generate/publish, jobs create.
-6. **Dual PII redaction** (extension + backend sanitizer).
-7. **Idempotency / audit logging** on key actions.
-8. **CI** compiles backend, runs Alembic, pytest, extension lint + build.
-9. **Production readiness gate** script and Chrome Store draft docs exist.
-10. **Manifest CSP** `script-src 'self'` for extension pages; no `dangerouslySetInnerHTML` in extension source.
+- Startup rejects placeholder `SECRET_KEY` / `ENCRYPTION_KEY`.
+- JWT `iss`/`aud`/`type`/`jti`; short-lived access tokens.
+- Fernet encryption for Jira/Xray/AI keys at rest.
+- Jira URL normalization + private-IP rejection (now with DNS fail-closed).
+- Stripe `construct_event` fail-closed without webhook secret.
+- Workspace RBAC on workspaces/AI generate/publish/jobs create.
+- No `dangerouslySetInnerHTML` in extension; MV3 page CSP `script-src 'self'`.
+- Hybrid tab session storage (ephemeral Jira state stripped; bugs in IndexedDB).
+- CI runs Alembic + pytest + extension lint/build.
 
 ---
 
-## Architecture snapshot
-
-```
-Chrome Side Panel (React/TS)
-    ↔ background SW (context + bulk proxy)
-    ↔ content script (Atlassian issue DOM)
-         │
-         ▼ HTTPS JWT
-FastAPI (/api/v1) ── Postgres (Neon/Render)
-       │               Redis queue
-       ├─ AI (OpenRouter)
-       ├─ Jira/Xray adapters
-       └─ Stripe + worker process
-```
-
----
-
-## Production readiness checklist
+## Production readiness
 
 | Gate | Status |
 |---|---|
 | Secrets required at boot | Pass |
-| Monitoring auth fail-closed | Pass (after C1 fix) |
-| Stripe signature verify | Pass |
-| Subscription limits present | Partial (race) |
-| Full RBAC on shared Jira use | Fail |
+| Monitoring fail-closed | Pass |
+| SW privileged-message sender gate | Pass |
+| OWNER privilege escalation blocked | Pass |
+| Google silent account link blocked | Pass |
+| Refresh reuse → family revoke | Pass |
+| SSRF DNS fail-closed | Pass |
+| Shared Jira use RBAC | Fail |
+| Billing complete (publish + atomic free tier) | Fail |
+| Extension API host permission | Fail |
+| PII redaction enforced client-side | Fail |
 | Extension E2E in CI | Fail |
-| Redis + worker in prod blueprint | Pass |
-| Local compose includes worker | Fail |
-| CWS permission narrative | Partial |
-| Doc accuracy vs crypto | Fail |
+| Compose includes worker | Fail |
+| Store privacy copy accurate | Fail |
 
-**Overall:** Near-ready for **private / invite-only beta**. Close H1–H3 and expand E2E before public paid launch.
+**Overall:** Near-ready for **private / invite-only beta**. Close remaining High items before public paid launch / CWS.
 
 ---
 
-## Prioritized recommendations
+## Prioritized next actions
 
-1. Keep monitoring fail-closed; require `MONITORING_SECRET_TOKEN` in Render (done in code; verify env).
-2. Enforce RBAC on shared connection *usage*, not just membership.
-3. Make free-tier accounting atomic; align jobs with usage recording.
-4. Split `MainView` / `SettingsView` / `AIProvider` into feature modules.
-5. Put Playwright smoke in CI; add auth + generate happy paths.
-6. Align `SECURITY_MODEL.md` with Fernet + pbkdf2.
-7. Add worker service to `docker-compose.yml`.
-8. Prefer header-only monitoring auth; drop query `token` when clients allow.
-9. Revisit optional host permission strategy for CWS.
-10. Run real `pip-audit` / `npm audit` in CI (replace grep guard).
-
----
-
-## Changes made during this review
-
-| Change | Purpose |
-|---|---|
-| `monitoring.py` fail-closed + `secrets.compare_digest` | Close C1 |
-| `tests/test_monitoring_auth.py` | Lock the auth contract |
-| This document refreshed | Replace stale May 2026 review claims |
+1. Declare/request BugMind API host permissions for MV3 fetch.
+2. Gate shared connection *use* by RBAC action (not mere membership).
+3. Wire `redactForAi` + privacy flags into every AI request builder.
+4. Atomic free-tier accounting; gate Jira/Xray publish.
+5. Fail hard (or explicit degrade flag) instead of silent `BackgroundTasks` fallback in production.
+6. Refresh single-flight + Google nonce verification (or PKCE).
+7. Playwright smoke in CI; expand auth → generate paths.
+8. Align `SECURITY_MODEL.md` + CWS privacy text with Fernet/pbkdf2 and real data flow.
+9. Add worker to `docker-compose`; upgrade Render data plane off free.
+10. Split god components; real `pip-audit`/`npm audit` in CI.
