@@ -157,11 +157,27 @@ If you keep Render's own repo auto-deploy enabled, GitHub Actions will still wor
 
 Before shipping changes:
 
+Use Node.js 24 and Python 3.12 to match [CI](.github/workflows/ci.yml). Run each block from the repository root.
+
 ```bash
-cd extension && npm run lint && npm run build
-cd backend && .venv/bin/python -m pytest -q
-cd backend && DATABASE_URL="sqlite:////tmp/bugmind-check.db" .venv/bin/alembic upgrade head
+(
+  cd extension &&
+  npm ci &&
+  npm run lint &&
+  npm run build
+)
 ```
+
+```bash
+(
+  cd backend &&
+  python3.12 -m venv .venv &&
+  .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt &&
+  .venv/bin/python -m pytest --tb=short -q
+)
+```
+
+For the backend migration and application import checks, follow the `backend-check` job in [CI](.github/workflows/ci.yml), including its local SQLite configuration.
 
 For production deployments, set real `SECRET_KEY`, `ENCRYPTION_KEY`, `DATABASE_URL`, `EXTENSION_ORIGINS`, and `ALLOWED_HOSTS`. The API intentionally aborts startup when required security keys or database tables are missing.
 
@@ -170,6 +186,13 @@ For production deployments, set real `SECRET_KEY`, `ENCRYPTION_KEY`, `DATABASE_U
   - Minor: `npm run release:minor`
   - Major: `npm run release:major`
 - **CI/CD**: GitHub Actions validate every PR, trigger Render deployments for `main`, and automate releases on tag pushes.
+
+## Contributing
+
+Try changes against a Jira sandbox or a test project. Check generated bug reports or test cases before publishing them to Jira or Xray.
+
+- [Open an issue](https://github.com/samirmagdy/bugmind-ai-monorepo/issues/new) with the BugMind AI version or commit, Jira deployment type (Cloud or Server/Data Center), workflow, reproduction steps, and expected and actual results. Use sample data and remove credentials and customer information from logs and screenshots.
+- For a pull request, link the issue when one exists, describe the behavior that changed, and report which development checks passed. Include a screenshot for visible extension changes or a regression test for a reproducible bug.
 
 ## 📄 License
 
